@@ -1,0 +1,43 @@
+# dependencies
+node_modules/
+.pnpm-store/
+.turbo/
+
+# build outputs
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+.cache/
+
+# local environment and runtime data
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3
+*.db
+apps/server/data/
+playwright-report/
+test-results/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+*.pid
+
+# local AI workspace state
+.workbuddy-ai/
+
+# tooling
+.eslintcache
+.DS_Store
+Thumbs.db
+
+# editors
+.idea/
+.vscode/*
+!.vscode/extensions.json
