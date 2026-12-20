@@ -1,5 +1,6 @@
 import type { DbExecutor } from '../db/database.js'
 import { AcceptanceRepository } from './acceptance-repository.js'
+import { AiRepository } from './ai-repository.js'
 import { ExecutionRecordRepository } from './execution-repository.js'
 import { FeedbackRepository } from './feedback-repository.js'
 import { GoalRepository } from './goal-repository.js'
@@ -17,6 +18,7 @@ export interface Repositories {
   feedbacks: FeedbackRepository
   acceptances: AcceptanceRepository
   settings: SettingsRepository
+  ai: AiRepository
 }
 
 export function createRepositories(executor: DbExecutor): Repositories {
@@ -29,7 +31,8 @@ export function createRepositories(executor: DbExecutor): Repositories {
     feedbacks: new FeedbackRepository(executor),
     acceptances: new AcceptanceRepository(executor),
     settings: new SettingsRepository(executor),
+    ai: new AiRepository(executor),
   }
 }
 
-export type { AcceptanceRepository, ExecutionRecordRepository, FeedbackRepository, GoalRepository, PhaseRepository, PlanRepository, SettingsRepository, TaskRepository }
+export type { AcceptanceRepository, AiRepository, ExecutionRecordRepository, FeedbackRepository, GoalRepository, PhaseRepository, PlanRepository, SettingsRepository, TaskRepository }

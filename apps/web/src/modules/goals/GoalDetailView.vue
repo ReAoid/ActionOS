@@ -10,6 +10,7 @@ import {
   FilePenLine,
   History,
   LoaderCircle,
+  Network,
   Pause,
   Play,
   Plus,
@@ -286,6 +287,8 @@ onMounted(() => void load())
         </div>
         <div class="goal-header-actions">
           <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-primary"><FilePenLine :size="17" aria-hidden="true" />编辑 Working Plan</RouterLink>
+          <RouterLink :to="`/goals/${goalId}/review`" class="btn btn-secondary"><Network :size="16" aria-hidden="true" />审查整个 WorkPlan</RouterLink>
+          <RouterLink :to="`/goals/${goalId}/ai`" class="btn btn-secondary"><Sparkles :size="16" aria-hidden="true" />AI 辅助</RouterLink>
           <RouterLink :to="`/goals/${goalId}/versions`" class="btn btn-secondary"><History :size="17" aria-hidden="true" />版本历史</RouterLink>
           <button v-if="goal.status === 'ACTIVE'" type="button" class="btn btn-secondary" :disabled="Boolean(actionLoading)" @click="goalAction('PAUSE')">
             <LoaderCircle v-if="actionLoading === 'PAUSE'" :size="16" class="spin" aria-hidden="true" /><Pause v-else :size="16" aria-hidden="true" />暂停目标

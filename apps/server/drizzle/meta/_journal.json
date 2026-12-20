@@ -8,6 +8,20 @@
       "when": 1797751230438,
       "tag": "0000_cuddly_paper_doll",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797771414951,
+      "tag": "0001_crazy_loki",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797772045575,
+      "tag": "0002_third_the_fallen",
+      "breakpoints": true
     }
   ]
 }

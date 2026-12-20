@@ -11,6 +11,7 @@ import { AppError, appError, validationError } from './errors.js'
 import { newId } from './lib/time.js'
 import { registerRoutes } from './routes.js'
 import { AcceptanceService } from './services/acceptance-service.js'
+import { AiService } from './services/ai/ai-service.js'
 import { BackupService } from './services/backup-service.js'
 import { ExecutionService } from './services/execution-service.js'
 import { FeedbackService } from './services/feedback-service.js'
@@ -18,6 +19,7 @@ import { PhaseService } from './services/phase-service.js'
 import { PlanService } from './services/plan-service.js'
 import { SettingsService } from './services/settings-service.js'
 import { TaskService } from './services/task-service.js'
+import { WorkPlanReviewService } from './services/workplan-review-service.js'
 
 export interface AppServices {
   settings: SettingsService
@@ -28,6 +30,8 @@ export interface AppServices {
   executions: ExecutionService
   feedback: FeedbackService
   backup: BackupService
+  ai: AiService
+  workplanReview: WorkPlanReviewService
 }
 
 export interface AppContext {
@@ -62,6 +66,8 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<{ app:
     executions: new ExecutionService(database, settings),
     feedback: new FeedbackService(database, settings),
     backup: new BackupService(database, config),
+    ai: new AiService(database, settings),
+    workplanReview: new WorkPlanReviewService(database, settings),
   }
   const ctx: AppContext = { config, database, services }
   const app = Fastify({

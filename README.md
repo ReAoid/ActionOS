@@ -14,12 +14,16 @@ ActionOS 是一个**本地优先、单用户、离线可用**的个人行动管�
 - **ExecutionRecord**：安排生成 `PENDING`、确认 30 / 60 / 100 / 0 / 未执行、0% blocker 必填、同 Task 每条独立结果的批量确认、手动补录、软删除与恢复。
 - **Feedback**：独立于执行记录的反馈对象，可关联 Goal / Task / ExecutionRecord，可编辑、软删除与恢复。
 - **Acceptance**：阶段验收与目标验收是两个独立命令和两类独立事实；有阶段目标与无阶段目标均闭环。
+- **AI 计划辅助（第一阶段 · 手动交换）**：内置 `docs/17` 提示词库（SYS-001 通用规则 + 9 个场景模板，PLAN-001/002/003 输出 JSON 草稿，其余输出文本建议）；按场景填写结构化输入后生成完整提示词并弹窗预览、一键复制；通过「JSON 导入」粘贴外部 LLM 返回的文本 / JSON，后端完成提取、语法、严格 Schema、禁止字段、业务规则与版本基准校验，生成可审阅的 AI 草稿（保留 / 放弃 / 与 Working Plan 的 Diff / 应用到工作区）。不联网、不调用模型 API；应用草稿不会创建正式版本。
+- **WorkPlan 全量审阅可视化**：点击「审查整个 WorkPlan」进入只读审阅页（`/goals/:goalId/review`）：纵向展示 Goal → Phase → Task 归属并可展开 / 折叠、缩放 / 适应宽度 / 滚动；仅按 `taskDependencies` 绘制真实依赖箭头；支持生成只读 AI 审查提示词并导入 `WORKPLAN_REVIEW` 审查结果，把问题标记在对应节点上，点击可查看审查依据与修改建议。只读模式不提供计划编辑入口。
 - **Settings**：IANA 业务时区、只读数据目录与应用信息。
 - **Backup**：SQLite WAL 一致性备份、SHA-256 校验、完整性/外键/Schema 校验、上传校验、安全恢复、恢复前自动安全备份。
-- **前端**：Vue 3 + Pinia + Vue Router 中文界面，今日、目标、阶段、任务、行动记录、记录详情、Working Plan、版本历史、设置；桌面与移动端导航。
-- **测试**：44 个后端单元 / 集成 / API 测试 + 7 个前端组件与工具测试 + 5 个真实浏览器端到端流程。
+- **前端**：Vue 3 + Pinia + Vue Router 中文界面，今日、目标、阶段、任务、行动记录、记录详情、Working Plan、版本历史、AI 计划辅助、设置；桌面与移动端导航。
+- **测试**：71 个后端单元 / 集成 / API 测试 + 7 个前端组件与工具测试 + 6 个真实浏览器端到端流程。
 
-不在 MVP 范围内、因此没有提前实现：RecurrenceRule、独立 Environment 管理、InboxItem、AI 导入与草稿、复杂分析、时间轴 / 完整日历、Electron / Tauri、多用户、云同步。
+不在当前范围内、因此没有提前实现：AI 第二阶段（应用内 LLM API 调用 / Provider Adapter）与分析型 AI 操作（执行分析、验收辅助等）、RecurrenceRule、独立 Environment 管理、InboxItem、复杂分析、时间轴 / 完整日历、Electron / Tauri、多用户、云同步。
+
+AI 手动交换的协议细节、场景与 docs/17 提示词库对应关系、错误码与使用步骤见 [docs/16-AI 手动交换协议与使用说明.md](<docs/16-AI 手动交换协议与使用说明.md>)。
 
 ## 快速开始
 
@@ -112,6 +116,7 @@ ActionOS/
 │  │  │  ├─ domain/         纯领域规则（计划校验、依赖环检测、差异）
 │  │  │  ├─ repositories/   Repository 数据访问层（Drizzle 查询集中于此）
 │  │  │  ├─ services/       Application Services 与事务边界
+│  │  │  ├─ services/ai/    AI 手动交换：上下文、提示词、导入校验、草稿、Diff
 │  │  │  ├─ routes.ts       Fastify API 路由与 Zod 边界校验
 │  │  │  ├─ dto.ts          数据库行 → API camelCase DTO
 │  │  │  ├─ errors.ts       统一 AppError 与错误码
@@ -122,7 +127,7 @@ ActionOS/
 │  └─ web/
 │     └─ src/
 │        ├─ app/            路由、布局
-│        ├─ modules/        today / goals / phases / tasks / records / settings
+│        ├─ modules/        today / goals / phases / tasks / records / ai / settings
 │        ├─ shared/         统一 API Client、DTO 类型、组件、日期与格式化工具
 │        └─ stores/         Pinia app store（通知、服务状态、设置）
 ├─ packages/
@@ -190,6 +195,8 @@ ActionOS/
 | Goals | `POST/GET /goals`、`GET /goals/:goalId`、`GET /goals/:goalId/overview`、`PATCH /goals/:goalId/runtime`、`POST /goals/:goalId/actions`、`DELETE /goals/:goalId`、`POST /goals/:goalId/restore` |
 | Working Plan | `GET/PUT /goals/:goalId/working-plan`、`POST .../validate`、`POST .../commit`、`POST .../restore`、`GET .../diff` |
 | PlanVersion | `GET /goals/:goalId/plan-versions`、`GET /plan-versions/:versionId`、`GET /plan-versions/:versionId/snapshot` |
+| AI 手动交换 | `GET /ai/scenes`、`POST /goals/:goalId/ai/exchanges`、`POST .../ai/import`、`GET .../ai/drafts`、`GET/PATCH .../ai/drafts/:draftId`、`POST .../discard`、`POST .../apply` |
+| WorkPlan 全量审阅 | `GET /goals/:goalId/workplan-review`、`POST .../workplan-review/prompt`、`POST .../workplan-review/import` |
 | Phases | `GET /goals/:goalId/phases`、`GET/PATCH/DELETE /phases/:phaseId`、`POST /phases/:phaseId/actions`、`POST/GET .../acceptance(s)`、`POST .../restore` |
 | Tasks | `GET /tasks`、`GET /goals/:goalId/tasks`、`GET /tasks/:taskId`、`PATCH .../runtime`、`POST .../actions`、`PUT .../schedule`、`DELETE`、`POST .../restore` |
 | Schedule | `GET /schedule?date=YYYY-MM-DD` |
@@ -238,7 +245,7 @@ pnpm build         ✅
 pnpm test:e2e      ✅ 5 Playwright flows (Chrome headless)
 ```
 
-后端测试覆盖：Goal 创建 / V1 / Working Plan 原子性、并发冲突、正式提交与运行时保护、稳定 ID、移除 / 重新加入、历史恢复、计划校验（环 / 自依赖 / 重复 / 跨 Goal）、执行确认合法与非法组合、幂等、批量原子回滚、手动补录、日期 / 时区语义、阶段与目标验收、阶段重新打开恢复、依赖门禁、反馈、备份校验 / 篡改 / 上传 / 真实恢复、Host / Origin / 跨站 / 内容类型 / 体积 / 未知路由。
+后端测试覆盖：Goal 创建 / V1 / Working Plan 原子性、并发冲突、正式提交与运行时保护、稳定 ID、移除 / 重新加入、历史恢复、计划校验（环 / 自依赖 / 重复 / 跨 Goal）、执行确认合法与非法组合、幂等、批量原子回滚、手动补录、日期 / 时区语义、阶段与目标验收、阶段重新打开恢复、依赖门禁、反馈、备份校验 / 篡改 / 上传 / 真实恢复、Host / Origin / 跨站 / 内容类型 / 体积 / 未知路由、WorkPlan 全量审阅提示词与审查发现导入（节点引用 / 版本基准 / 只读边界）。
 
 端到端流程覆盖：创建目标 → 编辑与正式提交计划 → 安排 → PENDING → 确认 100% → 完成任务（不自动完成目标）→ 阶段验收 → 独立目标验收 → 反馈；版本快照 → 恢复到工作区（不改 HEAD）→ 再次提交新版本；同 Task 跨日期批量确认 + 手动补录；移动端五项导航与无横向溢出；设置时区校验、备份创建与校验。
 

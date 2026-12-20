@@ -373,6 +373,71 @@ export const appSettings = sqliteTable('app_settings', {
   updatedAt: text('updated_at').notNull(),
 })
 
+/**
+ * One issued manual AI exchange (prompt + input context). It records which
+ * Working Plan revision the prompt was generated from so imports can detect
+ * stale AI responses. AI drafts are candidates, never formal plan versions.
+ */
+export const aiExchanges = sqliteTable(
+  'ai_exchanges',
+  {
+    id: text('id').primaryKey(),
+    goalId: text('goal_id')
+      .notNull()
+      .references(() => goals.id, { onDelete: 'restrict', onUpdate: 'restrict' }),
+    sceneCode: text('scene_code').notNull(),
+    operation: text('operation'),
+    baseVersionId: text('base_version_id')
+      .notNull()
+      .references(() => planVersions.id, { onDelete: 'restrict', onUpdate: 'restrict' }),
+    workspaceRevision: integer('workspace_revision').notNull(),
+    /** Legacy column kept for migration compatibility; new code stores scene inputs in userInputJson. */
+    userInstructions: text('user_instructions').notNull().default(''),
+    userInputJson: text('user_input_json').notNull().default('{}'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_ai_exchanges_goal_created').on(t.goalId, t.createdAt),
+    check(
+      'ai_exchanges_operation_check',
+      sql`${t.operation} IS NULL OR ${t.operation} IN ('PLAN_GENERATION','TASK_DECOMPOSITION','PLAN_REVISION')`,
+    ),
+  ],
+)
+
+export const aiDrafts = sqliteTable(
+  'ai_drafts',
+  {
+    id: text('id').primaryKey(),
+    goalId: text('goal_id')
+      .notNull()
+      .references(() => goals.id, { onDelete: 'restrict', onUpdate: 'restrict' }),
+    operation: text('operation').notNull(),
+    requestId: text('request_id').notNull(),
+    schemaVersion: text('schema_version').notNull(),
+    baseVersionId: text('base_version_id')
+      .notNull()
+      .references(() => planVersions.id, { onDelete: 'restrict', onUpdate: 'restrict' }),
+    workspaceRevision: integer('workspace_revision').notNull(),
+    summary: text('summary').notNull(),
+    assumptionsJson: text('assumptions_json').notNull(),
+    warningsJson: text('warnings_json').notNull(),
+    rawResponseJson: text('raw_response_json').notNull(),
+    draftPlanJson: text('draft_plan_json').notNull(),
+    status: text('status').notNull(),
+    retained: integer('retained').notNull().default(0),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    appliedAt: text('applied_at'),
+  },
+  (t) => [
+    index('idx_ai_drafts_goal_created').on(t.goalId, t.createdAt),
+    check('ai_drafts_operation_check', sql`${t.operation} IN ('PLAN_GENERATION','TASK_DECOMPOSITION','PLAN_REVISION')`),
+    check('ai_drafts_status_check', sql`${t.status} IN ('OPEN','APPLIED','DISCARDED')`),
+    check('ai_drafts_retained_check', sql`${t.retained} IN (0, 1)`),
+  ],
+)
+
 export const schema = {
   goals,
   phases,
@@ -389,4 +454,6 @@ export const schema = {
   goalAcceptances,
   feedbacks,
   appSettings,
+  aiExchanges,
+  aiDrafts,
 }

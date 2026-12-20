@@ -7,7 +7,9 @@ import type {
   RecordStatus,
   TaskStatus,
 } from '@actionos/shared'
-import type { WorkingPlan } from '@actionos/schemas'
+import type { AiPlanOperation, WorkingPlan } from '@actionos/schemas'
+
+export type { AiPlanOperation }
 
 export interface Pagination {
   page: number
@@ -315,4 +317,162 @@ export interface Settings {
   schemaVersion: number
   appVersion: string
   dataDirectory: string
+}
+
+export type AiPromptOutputMode = 'JSON' | 'TEXT'
+
+export interface AiPromptFieldOption {
+  value: string
+  label: string
+}
+
+export interface AiPromptFieldDefinition {
+  key: string
+  label: string
+  type: 'text' | 'textarea' | 'lines' | 'date' | 'date-range' | 'number' | 'select' | 'multiselect' | 'boolean' | 'plan-entity'
+  required: boolean
+  description?: string
+  placeholder?: string
+  options?: AiPromptFieldOption[]
+  defaultValue?: string | number | boolean | string[]
+  min?: number
+  max?: number
+  maxLength?: number
+  entityType?: 'PHASE' | 'TASK'
+  autoFill?: 'goalId' | 'today'
+}
+
+export interface AiPromptScene {
+  code: string
+  name: string
+  outputMode: AiPromptOutputMode
+  operation: AiPlanOperation | null
+  usage: string
+  contextPlaceholders: string[]
+  fields: AiPromptFieldDefinition[]
+}
+
+export interface AiScenesResponse {
+  scenes: AiPromptScene[]
+}
+
+export interface AiExchangeResponse {
+  schemaVersion: string
+  requestId: string
+  sceneCode: string
+  sceneName: string
+  outputMode: AiPromptOutputMode
+  operation: AiPlanOperation | null
+  goalId: string
+  baseVersionId: string
+  workspaceRevision: number
+  generatedAt: string
+  dataScope: string[]
+  userInput: Record<string, unknown>
+  inputJson: string
+  prompt: string
+}
+
+export interface AiValidationIssue {
+  path: string
+  code: string
+  message: string
+}
+
+export interface AiRequiredConfirmation {
+  path: string
+  code: string
+  message: string
+  phaseId?: string
+}
+
+export type AiDraftStatus = 'OPEN' | 'APPLIED' | 'DISCARDED'
+
+export interface AiDraftListItem {
+  id: string
+  goalId: string
+  operation: string
+  operationLabel: string
+  requestId: string
+  schemaVersion: string
+  baseVersionId: string
+  workspaceRevision: number
+  summary: string
+  assumptions: string[]
+  warnings: string[]
+  status: AiDraftStatus
+  retained: boolean
+  createdAt: string
+  updatedAt: string
+  appliedAt: string | null
+  baseMatchesHead: boolean
+  revisionMatches: boolean
+  applicable: boolean
+  conflictReason: string
+  diff: PlanDiff
+  requiredReopenPhaseIds: string[]
+}
+
+export interface AiDraftDetail extends AiDraftListItem {
+  draftPlan: WorkingPlan
+}
+
+export interface AiImportResult {
+  valid: boolean
+  errors: AiValidationIssue[]
+  warnings: AiValidationIssue[]
+  requiredConfirmations: AiRequiredConfirmation[]
+  draft: AiDraftDetail | null
+}
+
+export interface AiApplyResult {
+  draft: AiDraftDetail
+  workingPlan: Workspace
+  appliedDiff: PlanDiff
+}
+
+export type WorkPlanReviewNodeType = 'GOAL' | 'PHASE' | 'TASK'
+export type WorkPlanReviewSeverity = 'HIGH' | 'MEDIUM' | 'LOW'
+
+export interface WorkPlanReviewFinding {
+  id: string
+  nodeType: WorkPlanReviewNodeType
+  nodeId: string
+  severity: WorkPlanReviewSeverity
+  title: string
+  description: string
+  evidence: string[]
+  suggestion: string
+}
+
+export interface WorkPlanReviewRecord {
+  requestId: string
+  goalId: string
+  baseVersionId: string
+  workspaceRevision: number
+  summary: string
+  findings: WorkPlanReviewFinding[]
+  createdAt: string
+}
+
+export interface WorkPlanReviewView {
+  review: WorkPlanReviewRecord | null
+  stale: boolean
+  staleReason: string | null
+}
+
+export interface WorkPlanReviewPromptResult {
+  requestId: string
+  goalId: string
+  baseVersionId: string
+  workspaceRevision: number
+  generatedAt: string
+  prompt: string
+}
+
+export interface WorkPlanReviewImportResult {
+  valid: boolean
+  errors: AiValidationIssue[]
+  warnings: AiValidationIssue[]
+  review: WorkPlanReviewRecord | null
 }

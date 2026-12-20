@@ -10,33 +10,33 @@ import {
   RECORD_STATUSES,
   EXECUTION_RESULT_VALUES,
 } from '@actionos/shared'
+import {
+  criteriaSchema,
+  dateStringSchema,
+  idSchema,
+  nullableDateSchema,
+  optionalCriteriaSchema,
+  trimmed,
+} from './base'
 
-const trimmed = (min: number, max: number) => z.string().trim().min(min).max(max)
+export {
+  criteriaSchema,
+  dateStringSchema,
+  idSchema,
+  isValidDateString,
+  nullableDateSchema,
+  optionalCriteriaSchema,
+  trimmed,
+} from './base'
+export * from './ai'
+export * from './review'
+
 const nullableText = (max = 5000) => trimmed(1, max).nullable().optional()
-
-export function isValidDateString(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
-  const [year, month, day] = value.split('-').map(Number)
-  const date = new Date(Date.UTC(year!, month! - 1, day!))
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month! - 1 &&
-    date.getUTCDate() === day
-  )
-}
-
-export const dateStringSchema = z
-  .string()
-  .refine(isValidDateString, { message: '必须是有效的 YYYY-MM-DD 业务日期' })
-export const nullableDateSchema = dateStringSchema.nullable().optional()
+const evidenceListSchema = z.array(z.any()).max(100)
 export const timeStringSchema = z
   .string()
   .regex(/^([01]\d|2[0-3]):[0-5]\d$/, '必须是有效的 HH:mm 时间')
 export const isoDateTimeSchema = z.string().datetime({ offset: true })
-export const idSchema = z.string().trim().min(1).max(100)
-const criteriaSchema = z.array(trimmed(1, 500)).min(1).max(50)
-const evidenceListSchema = z.array(z.any()).max(100)
-const optionalCriteriaSchema = z.array(z.string().trim().min(1).max(500)).max(50).default([])
 
 export const goalCreateSchema = z
   .object({

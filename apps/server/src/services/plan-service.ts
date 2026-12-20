@@ -85,7 +85,7 @@ function normalizeEtag(value: string | null | undefined): string | null {
   return value.trim().replace(/^W\//, '').replace(/^"|"$/g, '')
 }
 
-function assertWorkspaceToken(
+export function assertWorkspaceToken(
   row: typeof planWorkspaces.$inferSelect,
   token: WorkspaceToken,
 ): void {

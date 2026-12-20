@@ -5,6 +5,10 @@ import { pipeline } from 'node:stream/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   acceptanceSchema,
+  aiDraftApplySchema,
+  aiDraftPatchSchema,
+  aiExchangeCreateSchema,
+  aiImportSchema,
   backupRestoreBodySchema,
   backupValidateBodySchema,
   batchConfirmSchema,
@@ -32,6 +36,7 @@ import {
   workingPlanRestoreSchema,
   workingPlanUpdateSchema,
   workingPlanValidateSchema,
+  workplanReviewImportSchema,
 } from '@actionos/schemas'
 import { API_PREFIX, APP_VERSION, SCHEMA_VERSION } from '@actionos/shared'
 import type { AppContext } from './app.js'
@@ -163,6 +168,55 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   })
   app.get(`${p}/plan-versions/:versionId/snapshot`, async (request, reply) => {
     return sendSuccess(reply, services.plans.getSnapshot(param(request, 'versionId')))
+  })
+
+  // AI manual exchange (phase 1: external LLM, prompt export + JSON import)
+  app.get(`${p}/ai/scenes`, async (_request, reply) => {
+    return sendSuccess(reply, { scenes: services.ai.listScenes() })
+  })
+  app.post(`${p}/goals/:goalId/ai/exchanges`, async (request, reply) => {
+    const input = parseWith(aiExchangeCreateSchema, request.body)
+    return sendSuccess(reply, services.ai.createExchange(param(request, 'goalId'), input), { status: 201 })
+  })
+  app.post(`${p}/goals/:goalId/ai/import`, async (request, reply) => {
+    const input = parseWith(aiImportSchema, request.body)
+    return sendSuccess(reply, services.ai.importResponse(param(request, 'goalId'), input))
+  })
+  app.get(`${p}/goals/:goalId/ai/drafts`, async (request, reply) => {
+    return sendSuccess(reply, services.ai.listDrafts(param(request, 'goalId')))
+  })
+  app.get(`${p}/goals/:goalId/ai/drafts/:draftId`, async (request, reply) => {
+    return sendSuccess(reply, services.ai.getDraft(param(request, 'goalId'), param(request, 'draftId')))
+  })
+  app.patch(`${p}/goals/:goalId/ai/drafts/:draftId`, async (request, reply) => {
+    const input = parseWith(aiDraftPatchSchema, request.body)
+    return sendSuccess(reply, services.ai.updateDraft(param(request, 'goalId'), param(request, 'draftId'), input))
+  })
+  app.post(`${p}/goals/:goalId/ai/drafts/:draftId/discard`, async (request, reply) => {
+    return sendSuccess(reply, services.ai.discardDraft(param(request, 'goalId'), param(request, 'draftId')))
+  })
+  app.post(`${p}/goals/:goalId/ai/drafts/:draftId/apply`, async (request, reply) => {
+    const input = parseWith(aiDraftApplySchema, request.body ?? {})
+    const result = services.ai.applyDraft(param(request, 'goalId'), param(request, 'draftId'), input, {
+      expectedRevision: input.expectedRevision,
+      ifMatch: ifMatch(request),
+    })
+    workspaceHeaders(reply, result.workingPlan)
+    return sendSuccess(reply, result, {
+      headers: { ETag: result.workingPlan.etag, 'X-Workspace-Revision': String(result.workingPlan.revision) },
+    })
+  })
+
+  // WorkPlan full review (read-only visualization + AI findings, docs/09 §9.6)
+  app.get(`${p}/goals/:goalId/workplan-review`, async (request, reply) => {
+    return sendSuccess(reply, services.workplanReview.getReview(param(request, 'goalId')))
+  })
+  app.post(`${p}/goals/:goalId/workplan-review/prompt`, async (request, reply) => {
+    return sendSuccess(reply, services.workplanReview.createPrompt(param(request, 'goalId')), { status: 201 })
+  })
+  app.post(`${p}/goals/:goalId/workplan-review/import`, async (request, reply) => {
+    const input = parseWith(workplanReviewImportSchema, request.body)
+    return sendSuccess(reply, services.workplanReview.importReview(param(request, 'goalId'), input.rawJson))
   })
 
   // Phases and PhaseAcceptance

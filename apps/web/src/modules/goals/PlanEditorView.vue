@@ -11,6 +11,7 @@ import {
   History,
   Layers3,
   LoaderCircle,
+  Network,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -642,6 +643,8 @@ onBeforeUnmount(() => {
           <p class="page-subtitle">这里编辑的是<strong>草稿</strong>，不是正式版本。只有校验通过并由你明确正式提交后，才会生成新的 PlanVersion；运行时状态与历史事实不会被覆盖。</p>
         </div>
         <div class="editor-actions">
+          <RouterLink :to="`/goals/${goalId}/review`" class="btn btn-secondary"><Network :size="16" aria-hidden="true" />审查整个 WorkPlan</RouterLink>
+          <RouterLink :to="`/goals/${goalId}/ai`" class="btn btn-secondary"><Sparkles :size="16" aria-hidden="true" />AI 辅助</RouterLink>
           <button type="button" class="btn btn-secondary" :disabled="!dirty || saving || conflict" @click="saveDraft(true)">
             <LoaderCircle v-if="saving" :size="16" class="spin" aria-hidden="true" /><Save v-else :size="16" aria-hidden="true" />保存草稿
           </button>
