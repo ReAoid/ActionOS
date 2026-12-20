@@ -30,6 +30,7 @@ pnpm-debug.log*
 *.pid
 
 # local AI workspace state
+.workbuddy/
 .workbuddy-ai/
 
 # tooling
