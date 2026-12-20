@@ -33,6 +33,9 @@ pnpm-debug.log*
 .workbuddy/
 .workbuddy-ai/
 
+# local documentation (kept on this device only)
+docs/
+
 # tooling
 .eslintcache
 .DS_Store
