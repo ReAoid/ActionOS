@@ -67,7 +67,7 @@ async function seedGoal(request: APIRequestContext, title: string) {
   )
   const committed = await data<any>(
     await request.post(`/api/v1/goals/${goalId}/working-plan/commit`, {
-      data: { baseVersionId: saved.baseVersionId, changeReason: '建立两个阶段和任务' },
+      data: { baseVersionId: saved.baseVersionId, expectedRevision: saved.revision, changeReason: '建立两个阶段和任务' },
     }),
   )
   // The server assigns formal persistent IDs to new plan objects during commit.

@@ -106,7 +106,7 @@ test('WorkPlan 全量审阅：纵向归属、真实依赖、折叠缩放与 AI �
   expect(saveResponse.ok()).toBeTruthy()
   const saved = (await saveResponse.json()).data
   const commitResponse = await request.post(`/api/v1/goals/${goalId}/working-plan/commit`, {
-    data: { baseVersionId: saved.baseVersionId, changeReason: '建立审阅可视化测试计划', reopenPhaseIds: [] },
+    data: { baseVersionId: saved.baseVersionId, expectedRevision: saved.revision, changeReason: '建立审阅可视化测试计划', reopenPhaseIds: [] },
   })
   expect(commitResponse.ok()).toBeTruthy()
 

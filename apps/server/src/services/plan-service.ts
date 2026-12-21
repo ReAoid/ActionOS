@@ -573,6 +573,11 @@ export class PlanService {
           { path: 'baseVersionId', message: 'baseVersionId 与当前正式 HEAD 不一致。' },
         ])
       }
+      if (workspace.revision !== input.expectedRevision) {
+        throw appError('VERSION_CONFLICT', 'Working Plan 草稿修订已变化，请重新读取、审阅后再提交。', [
+          { path: 'expectedRevision', message: `当前 revision 为 ${workspace.revision}。` },
+        ])
+      }
       const draftPlan = canonicalPlan(parseWorkingPlanJson(workspace.workingPlanJson))
       if (draftPlan.goal.id !== goalId) throw businessError('Working Plan 的 Goal ID 与路径不一致。')
       const basePlan = parseSnapshotJson(head.snapshotJson)

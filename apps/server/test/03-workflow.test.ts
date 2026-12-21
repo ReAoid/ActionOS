@@ -182,6 +182,7 @@ describe('阶段推进、阶段验收与重新打开', () => {
     await expectStatus(
       api(h.app, 'POST', `/api/v1/goals/${f.goalId}/working-plan/commit`, {
         baseVersionId: saved.baseVersionId,
+        expectedRevision: saved.revision,
         changeReason: '只修改目标描述但不重开已验收阶段',
         reopenPhaseIds: [],
       }),
@@ -190,6 +191,7 @@ describe('阶段推进、阶段验收与重新打开', () => {
     )
     const reopened = await commitWorkspace(h.app, f.goalId, '重新打开第一阶段', {
       baseVersionId: saved.baseVersionId,
+      expectedRevision: saved.revision,
       reopenPhaseIds: [p1!.id],
     })
     expect(reopened.reopenedPhaseIds).toEqual([p1!.id])

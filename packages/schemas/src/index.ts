@@ -271,6 +271,7 @@ export const workingPlanValidateSchema = z
 export const workingPlanCommitSchema = z
   .object({
     baseVersionId: idSchema,
+    expectedRevision: z.number().int().min(0),
     changeReason: trimmed(1, 1000),
     reopenPhaseIds: z.array(idSchema).max(100).optional().default([]),
   })

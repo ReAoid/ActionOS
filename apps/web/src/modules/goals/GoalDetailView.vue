@@ -286,18 +286,60 @@ onMounted(() => void load())
           </div>
         </div>
         <div class="goal-header-actions">
-          <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-primary"><FilePenLine :size="17" aria-hidden="true" />编辑 Working Plan</RouterLink>
-          <RouterLink :to="`/goals/${goalId}/review`" class="btn btn-secondary"><Network :size="16" aria-hidden="true" />审查整个 WorkPlan</RouterLink>
-          <RouterLink :to="`/goals/${goalId}/ai`" class="btn btn-secondary"><Sparkles :size="16" aria-hidden="true" />AI 辅助</RouterLink>
-          <RouterLink :to="`/goals/${goalId}/versions`" class="btn btn-secondary"><History :size="17" aria-hidden="true" />版本历史</RouterLink>
-          <button v-if="goal.status === 'ACTIVE'" type="button" class="btn btn-secondary" :disabled="Boolean(actionLoading)" @click="goalAction('PAUSE')">
-            <LoaderCircle v-if="actionLoading === 'PAUSE'" :size="16" class="spin" aria-hidden="true" /><Pause v-else :size="16" aria-hidden="true" />暂停目标
-          </button>
-          <button v-if="goal.status === 'ON_HOLD'" type="button" class="btn btn-primary" :disabled="Boolean(actionLoading)" @click="goalAction('RESUME')">
-            <LoaderCircle v-if="actionLoading === 'RESUME'" :size="16" class="spin" aria-hidden="true" /><Play v-else :size="16" aria-hidden="true" />恢复目标
-          </button>
-          <button v-if="['ACTIVE', 'ON_HOLD', 'PENDING_ACCEPTANCE'].includes(goal.status)" type="button" class="btn btn-danger" @click="askTerminate">终止</button>
-          <button type="button" class="btn btn-ghost" @click="askDelete"><Trash2 :size="16" aria-hidden="true" />软删除</button>
+          <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-primary">
+            <FilePenLine :size="17" aria-hidden="true" />编辑 Working Plan
+          </RouterLink>
+          <RouterLink :to="`/goals/${goalId}/review`" class="btn btn-secondary">
+            <Network :size="16" aria-hidden="true" />审查整个 WorkPlan
+          </RouterLink>
+          <RouterLink :to="`/goals/${goalId}/ai`" class="btn btn-secondary">
+            <Sparkles :size="16" aria-hidden="true" />AI 辅助
+          </RouterLink>
+          <RouterLink :to="`/goals/${goalId}/versions`" class="btn btn-secondary">
+            <History :size="17" aria-hidden="true" />版本历史
+          </RouterLink>
+
+          <details class="goal-more-actions">
+            <summary class="btn btn-ghost">更多操作</summary>
+            <div class="goal-more-actions-menu">
+              <button
+                v-if="goal.status === 'ACTIVE'"
+                type="button"
+                class="btn btn-secondary"
+                :disabled="Boolean(actionLoading)"
+                @click="goalAction('PAUSE')"
+              >
+                <LoaderCircle v-if="actionLoading === 'PAUSE'" :size="16" class="spin" aria-hidden="true" />
+                <Pause v-else :size="16" aria-hidden="true" />
+                暂停目标
+              </button>
+
+              <button
+                v-if="goal.status === 'ON_HOLD'"
+                type="button"
+                class="btn btn-primary"
+                :disabled="Boolean(actionLoading)"
+                @click="goalAction('RESUME')"
+              >
+                <LoaderCircle v-if="actionLoading === 'RESUME'" :size="16" class="spin" aria-hidden="true" />
+                <Play v-else :size="16" aria-hidden="true" />
+                恢复目标
+              </button>
+
+              <button
+                v-if="['ACTIVE', 'ON_HOLD', 'PENDING_ACCEPTANCE'].includes(goal.status)"
+                type="button"
+                class="btn btn-danger"
+                @click="askTerminate"
+              >
+                终止目标
+              </button>
+
+              <button type="button" class="btn btn-ghost danger-text" @click="askDelete">
+                <Trash2 :size="16" aria-hidden="true" />软删除目标
+              </button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -333,15 +375,23 @@ onMounted(() => void load())
         </div>
         <div class="fact-tile">
           <span class="fact-label">当前计划任务</span>
-          <strong>{{ completedTaskCount }} / {{ tasks.length }} 已完成</strong>
-          <small>任务完成不等于阶段或目标验收通过</small>
+          <strong v-if="tasks.length > 0">
+            {{ completedTaskCount }} / {{ tasks.length }} 项已完成
+          </strong>
+          <strong v-else>尚未添加任务</strong>
+          <small v-if="tasks.length > 0">
+            任务完成不等于阶段或目标验收通过
+          </small>
+          <small v-else>
+            当前正式计划中还没有必要任务
+          </small>
         </div>
         <div class="fact-tile">
-          <span class="fact-label">日常优先级</span>
-          <select v-model="priorityDraft" class="select compact-select" aria-label="目标日常优先级" @change="updatePriority">
+          <span class="fact-label">目标优先级</span>
+          <select v-model="priorityDraft" class="select compact-select" aria-label="目标优先级" @change="updatePriority">
             <option v-for="priority in PRIORITIES" :key="priority" :value="priority">{{ priorityLabel(priority) }}</option>
           </select>
-          <small>运行时数据，不进入正式快照</small>
+          <small>由用户设定，用于辅助每日计划安排；不进入正式计划快照</small>
         </div>
       </div>
 
@@ -724,6 +774,43 @@ onMounted(() => void load())
   gap: 0.5rem;
   justify-content: flex-end;
   align-items: flex-start;
+}
+
+.goal-more-actions {
+  position: relative;
+}
+
+.goal-more-actions > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  list-style: none;
+}
+
+.goal-more-actions > summary::-webkit-details-marker {
+  display: none;
+}
+
+.goal-more-actions-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 0.4rem);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 10rem;
+  padding: 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(15, 23, 42, 0.12));
+}
+
+.goal-more-actions-menu .btn {
+  justify-content: flex-start;
+  width: 100%;
 }
 
 .next-card {
@@ -1189,6 +1276,19 @@ onMounted(() => void load())
 
   .goal-header-actions .btn {
     flex: 1 1 auto;
+  }
+
+  .goal-more-actions {
+    flex: 1 1 auto;
+  }
+
+  .goal-more-actions > summary {
+    width: 100%;
+  }
+
+  .goal-more-actions-menu {
+    right: 0;
+    left: auto;
   }
 
   .phase-actions {

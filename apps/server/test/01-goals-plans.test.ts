@@ -210,6 +210,54 @@ describe('Working Plan 与 PlanVersion', () => {
     expect(latest.revision).toBe(1)
   })
 
+  it('正式提交必须携带并匹配当前工作区 revision，过期 revision 不创建新版本', async () => {
+    const created = await createGoal(h.app)
+    const goalId = created.goal.id
+    const ws = await getWorkspace(h.app, goalId)
+    const plan = ws.plan as WorkingPlan
+    plan.goal.title = '提交并发保护'
+    const saved = await saveWorkspace(h.app, goalId, plan, ws)
+
+    await expectStatus(
+      api(h.app, 'POST', `/api/v1/goals/${goalId}/working-plan/commit`, {
+        baseVersionId: saved.baseVersionId,
+        changeReason: '缺少 revision 令牌',
+        reopenPhaseIds: [],
+      }),
+      400,
+      'VALIDATION_ERROR',
+    )
+    await expectStatus(
+      api(h.app, 'POST', `/api/v1/goals/${goalId}/working-plan/commit`, {
+        baseVersionId: saved.baseVersionId,
+        expectedRevision: saved.revision - 1,
+        changeReason: '过期 revision',
+        reopenPhaseIds: [],
+      }),
+      409,
+      'VERSION_CONFLICT',
+    )
+    expect(await ok(api(h.app, 'GET', `/api/v1/goals/${goalId}/plan-versions`))).toHaveLength(1)
+
+    // 草稿被后续编辑推高 revision 后，之前锁定的 revision 不能提交。
+    const later = await getWorkspace(h.app, goalId)
+    const nextPlan = later.plan as WorkingPlan
+    nextPlan.goal.description = '另一个编辑者继续修改草稿'
+    const nextSaved = await saveWorkspace(h.app, goalId, nextPlan, later)
+    expect(nextSaved.revision).toBe(saved.revision + 1)
+    await expectStatus(
+      api(h.app, 'POST', `/api/v1/goals/${goalId}/working-plan/commit`, {
+        baseVersionId: nextSaved.baseVersionId,
+        expectedRevision: saved.revision,
+        changeReason: '使用过期 revision 提交',
+        reopenPhaseIds: [],
+      }),
+      409,
+      'VERSION_CONFLICT',
+    )
+    expect(await ok(api(h.app, 'GET', `/api/v1/goals/${goalId}/plan-versions`))).toHaveLength(1)
+  })
+
   it('正式提交后更新正式定义但保留 Task ID、优先级、日程与执行事实', async () => {
     const fixture = await createPlanFixture(h.app, {
       phases: [{ name: '阶段一' }],

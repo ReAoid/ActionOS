@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Save,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Undo2,
 } from 'lucide-vue-next'
@@ -49,6 +50,18 @@ const lastSavedAt = ref('')
 const saveError = ref('')
 const conflict = ref(false)
 const validation = ref<PlanValidation | null>(null)
+// 最近一次成功校验所对应的完整 Working Plan 快照。
+// 校验结果只有在当前计划与该快照完全一致时才有效。
+const validationSnapshot = ref('')
+// 打开正式提交窗口时锁定的计划快照与工作区 revision。
+const commitValidatedSnapshot = ref('')
+const commitValidatedRevision = ref<number | null>(null)
+// 依赖新增编辑器：先选择两端任务，再正式添加关系。
+const dependencyComposerOpen = ref(false)
+const dependencyDraft = reactive({
+  taskId: '',
+  dependsOnTaskId: '',
+})
 const diff = ref<PlanDiff | null>(null)
 const requiredReopenPhaseIds = ref<string[]>([])
 const validating = ref(false)
@@ -85,6 +98,38 @@ const allErrors = computed(() => validation.value?.errors ?? [])
 const allWarnings = computed(() => validation.value?.warnings ?? [])
 const allConfirmations = computed(() => validation.value?.requiredConfirmations ?? [])
 const selectedPreferredPhase = computed(() => acceptedPhases.value.find((phase) => phase.id === preferredReopenId.value) ?? null)
+
+const validationIsCurrent = computed(() => {
+  return Boolean(validation.value)
+    && Boolean(validationSnapshot.value)
+    && validationSnapshot.value === serializePlan(plan.value)
+})
+
+const validationDisplayState = computed(() => {
+  if (!validation.value) return '尚未校验当前草稿'
+  if (!validationIsCurrent.value) return '计划已修改，之前的校验结果已失效'
+  return validation.value.valid ? '当前草稿校验通过' : '当前草稿校验未通过'
+})
+
+const diffDisplayHint = computed(() => {
+  if (dirty.value) {
+    return '本地存在尚未保存的修改；下方差异统计只反映服务器已保存的 Working Plan。'
+  }
+  if (diff.value) {
+    return '以下差异为已保存的 Working Plan 与当前正式 HEAD 之间的差异。'
+  }
+  return '当前暂时无法获取差异摘要。'
+})
+
+const canSubmitCommit = computed(() => {
+  if (!plan.value || !workspace.value) return false
+  if (committing.value || saving.value || conflict.value || dirty.value) return false
+  if (!validation.value?.valid || !validationIsCurrent.value) return false
+  if (!commitValidatedSnapshot.value || commitValidatedSnapshot.value !== serializePlan(plan.value)) return false
+  if (savedSnapshot.value !== commitValidatedSnapshot.value) return false
+  if (commitValidatedRevision.value === null) return false
+  return workspace.value.revision === commitValidatedRevision.value
+})
 
 function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
@@ -167,6 +212,20 @@ function onPhaseToggle(phaseId: string, event: Event) {
   expandedPhaseIds[phaseId] = element.open
 }
 
+function setAllTasksOpen(open: boolean) {
+  if (!plan.value) return
+  for (const task of plan.value.tasks) {
+    openTaskIds[task.id] = open
+  }
+}
+
+function setAllPhasesOpen(open: boolean) {
+  if (!plan.value) return
+  for (const phase of plan.value.phases) {
+    expandedPhaseIds[phase.id] = open
+  }
+}
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -185,6 +244,12 @@ async function load() {
     conflict.value = false
     saveError.value = ''
     validation.value = null
+    validationSnapshot.value = ''
+    commitValidatedSnapshot.value = ''
+    commitValidatedRevision.value = null
+    dependencyComposerOpen.value = false
+    dependencyDraft.taskId = ''
+    dependencyDraft.dependsOnTaskId = ''
     lastSavedAt.value = workspaceResult.data.updatedAt
     for (const task of plan.value.tasks) openTaskIds[task.id] = false
     for (const phase of plan.value.phases) {
@@ -392,35 +457,77 @@ function removeTask(index: number) {
   if (!plan.value) return
   const task = plan.value.tasks[index]
   if (!task) return
-  plan.value.tasks.splice(index, 1)
-  plan.value.taskDependencies = plan.value.taskDependencies.filter(
-    (item) => item.taskId !== task.id && item.dependsOnTaskId !== task.id,
-  )
-  plan.value.environmentRelations = plan.value.environmentRelations.filter((item) => item.taskId !== task.id)
-  markChanged()
+
+  const relatedDependencies = plan.value.taskDependencies.filter(
+    (item) => item.taskId === task.id || item.dependsOnTaskId === task.id,
+  ).length
+  const relatedEnvironments = plan.value.environmentRelations.filter(
+    (item) => item.taskId === task.id,
+  ).length
+
+  const execute = () => {
+    if (!plan.value) return
+
+    plan.value.tasks = plan.value.tasks.filter((item) => item.id !== task.id)
+    plan.value.taskDependencies = plan.value.taskDependencies.filter(
+      (item) => item.taskId !== task.id && item.dependsOnTaskId !== task.id,
+    )
+    plan.value.environmentRelations = plan.value.environmentRelations.filter(
+      (item) => item.taskId !== task.id,
+    )
+    delete openTaskIds[task.id]
+    markChanged()
+  }
+
+  confirmDialog.value = {
+    title: '从 Working Plan 中移除这个任务？',
+    message: `任务「${task.title}」将从当前草稿的任务定义中移除。\n同时会清理与该任务相关的 ${relatedDependencies} 条任务依赖和 ${relatedEnvironments} 条环境关联。\n\n这只修改 Working Plan 草稿；正式提交前不会影响当前正式计划。正式提交后，该任务会退出当前正式计划，但不会因此物理删除任务实体，也不会删除历史执行记录、反馈或验收事实。`,
+    label: '从草稿中移除任务',
+    tone: 'danger',
+    action: execute,
+  }
 }
 
 function addDependency() {
   if (!plan.value) return
-  const tasks = plan.value.tasks
-  if (tasks.length < 2) {
+  if (plan.value.tasks.length < 2) {
     app.notify('至少需要两个任务，才能添加任务前置依赖。', 'info')
     return
   }
-  for (const task of tasks) {
-    for (const predecessor of tasks) {
-      if (task.id === predecessor.id) continue
-      const exists = plan.value.taskDependencies.some(
-        (item) => item.taskId === task.id && item.dependsOnTaskId === predecessor.id,
-      )
-      if (!exists) {
-        plan.value.taskDependencies.push({ taskId: task.id, dependsOnTaskId: predecessor.id })
-        markChanged()
-        return
-      }
-    }
+
+  dependencyDraft.taskId = ''
+  dependencyDraft.dependsOnTaskId = ''
+  dependencyComposerOpen.value = true
+}
+
+function confirmAddDependency() {
+  if (!plan.value) return
+
+  const { taskId, dependsOnTaskId } = dependencyDraft
+
+  if (!taskId || !dependsOnTaskId) {
+    app.notify('请选择后续任务和前置任务。', 'info')
+    return
   }
-  app.notify('所有任务对之间都已经存在依赖，不能重复添加。', 'info')
+
+  if (taskId === dependsOnTaskId) {
+    app.notify('任务不能依赖自身。', 'info')
+    return
+  }
+
+  const exists = plan.value.taskDependencies.some(
+    (item) => item.taskId === taskId && item.dependsOnTaskId === dependsOnTaskId,
+  )
+  if (exists) {
+    app.notify('这条任务依赖已经存在。', 'info')
+    return
+  }
+
+  plan.value.taskDependencies.push({ taskId, dependsOnTaskId })
+  dependencyComposerOpen.value = false
+  dependencyDraft.taskId = ''
+  dependencyDraft.dependsOnTaskId = ''
+  markChanged()
 }
 
 function removeDependency(index: number) {
@@ -430,22 +537,53 @@ function removeDependency(index: number) {
 }
 
 async function runValidation(showToast = true): Promise<PlanValidation | null> {
-  if (!plan.value || !workspace.value || validating.value) return validation.value
+  if (!plan.value || !workspace.value || validating.value) return null
+
   validating.value = true
+  const requestSnapshot = serializePlan(plan.value)
+  const requestPlan = normalizePlan(deepClone(plan.value))
+  const requestBaseVersionId = workspace.value.baseVersionId
+
   try {
     const result = await api.post<PlanValidation>(`/goals/${goalId.value}/working-plan/validate`, {
-      baseVersionId: workspace.value.baseVersionId,
-      plan: normalizePlan(deepClone(plan.value)),
+      baseVersionId: requestBaseVersionId,
+      plan: requestPlan,
     })
+
+    // 校验请求执行期间，用户可能继续编辑计划。
+    // 如果当前计划已不同于请求发出时的快照，本次结果不得应用到新计划。
+    if (serializePlan(plan.value) !== requestSnapshot) {
+      validationSnapshot.value = ''
+      if (showToast) {
+        app.notify('校验期间计划内容发生变化，本次校验结果未应用，请重新校验。', 'info')
+      }
+      return null
+    }
+
+    // 工作区基准也必须保持一致。
+    if (workspace.value.baseVersionId !== requestBaseVersionId) {
+      validationSnapshot.value = ''
+      if (showToast) {
+        app.notify('正式版本基准已变化，请重新加载并审阅最新工作区。', 'error')
+      }
+      return null
+    }
+
     validation.value = result.data
+    validationSnapshot.value = requestSnapshot
     diff.value = result.data.diff
     requiredReopenPhaseIds.value = result.data.requiredConfirmations
       .map((item) => item.phaseId)
       .filter((value): value is string => Boolean(value))
+
     if (showToast) {
-      if (result.data.valid) app.notify('Working Plan 校验通过。仍请审阅差异后再正式提交。', 'success')
-      else app.notify(`校验未通过：发现 ${result.data.errors.length} 个阻断问题。`, 'error')
+      if (result.data.valid) {
+        app.notify('当前 Working Plan 快照校验通过。仍请审阅差异后再正式提交。', 'success')
+      } else {
+        app.notify(`校验未通过：发现 ${result.data.errors.length} 个阻断问题。`, 'error')
+      }
     }
+
     return result.data
   } catch (e) {
     app.notify(errorMessage(e), 'error')
@@ -456,24 +594,72 @@ async function runValidation(showToast = true): Promise<PlanValidation | null> {
 }
 
 async function prepareCommit() {
-  if (!plan.value || !workspace.value || validating.value) return
-  const result = await runValidation(false)
-  if (!result) return
-  if (!result.valid) {
-    app.notify('Working Plan 尚未通过校验，请先修正阻断问题。', 'error')
-    return
-  }
+  if (!plan.value || !workspace.value || validating.value || saving.value || committing.value) return
+
+  // 如果本地有修改，先保存。正式提交不允许基于尚未保存的本地数据进行。
   if (dirty.value) {
     const saved = await saveDraft(false)
     if (!saved) return
   }
+
+  if (!plan.value || !workspace.value || dirty.value) {
+    app.notify('当前草稿尚未稳定保存，请保存后重新审阅。', 'info')
+    return
+  }
+
+  const candidateSnapshot = serializePlan(plan.value)
+  if (!candidateSnapshot || savedSnapshot.value !== candidateSnapshot) {
+    app.notify('本地计划与服务器已保存草稿不一致，请重新保存后再校验。', 'error')
+    return
+  }
+
+  // 对已经保存的当前快照执行校验。
+  const result = await runValidation(false)
+  if (!result) return
+
+  if (!result.valid) {
+    app.notify('Working Plan 尚未通过校验，请先修正阻断问题。', 'error')
+    return
+  }
+
+  // 校验请求结束后，再检查一次本地快照、保存快照和校验快照。
+  if (
+    serializePlan(plan.value) !== candidateSnapshot
+    || savedSnapshot.value !== candidateSnapshot
+    || validationSnapshot.value !== candidateSnapshot
+    || dirty.value
+  ) {
+    app.notify('校验期间计划发生变化，请重新保存并校验当前草稿。', 'info')
+    return
+  }
+
   await fetchDiff()
-  if (!diff.value?.summary.hasChanges && acceptedPhases.value.every((phase) => phase.id !== preferredReopenId.value)) {
+
+  // 刷新差异期间也可能发生编辑，因此打开提交窗口前再次检查。
+  if (
+    serializePlan(plan.value) !== candidateSnapshot
+    || savedSnapshot.value !== candidateSnapshot
+    || validationSnapshot.value !== candidateSnapshot
+    || dirty.value
+    || !workspace.value
+  ) {
+    app.notify('计划内容或工作区状态发生变化，请重新审阅后再提交。', 'info')
+    return
+  }
+
+  if (
+    !diff.value?.summary.hasChanges
+    && acceptedPhases.value.every((phase) => phase.id !== preferredReopenId.value)
+  ) {
     app.notify('Working Plan 与当前正式版本一致，没有可正式提交的变更。', 'info')
     return
   }
+
+  commitValidatedSnapshot.value = candidateSnapshot
+  commitValidatedRevision.value = workspace.value.revision
   commitReason.value = ''
   commitError.value = ''
+
   const initial = new Set<string>(requiredReopenPhaseIds.value)
   if (selectedPreferredPhase.value) initial.add(selectedPreferredPhase.value.id)
   commitReopenIds.value = [...initial]
@@ -483,34 +669,48 @@ async function prepareCommit() {
 async function submitCommit() {
   if (!workspace.value || committing.value) return
   commitError.value = ''
+
   if (!commitReason.value.trim()) {
     commitError.value = '请填写变更理由。'
     return
   }
-  const missing = requiredReopenPhaseIds.value.filter((id) => !commitReopenIds.value.includes(id))
+
+  if (!canSubmitCommit.value) {
+    commitError.value = '当前计划、校验结果或工作区 revision 已发生变化。请关闭窗口，重新保存、校验并审阅后再提交。'
+    return
+  }
+
+  const missing = requiredReopenPhaseIds.value.filter(
+    (id) => !commitReopenIds.value.includes(id),
+  )
   if (missing.length > 0) {
     commitError.value = '本次修改了已验收阶段的正式定义，必须勾选重新打开所有受影响阶段。'
     return
   }
+
   committing.value = true
   try {
-    await api.post<any>(
+    await api.post<unknown>(
       `/goals/${goalId.value}/working-plan/commit`,
       {
         baseVersionId: workspace.value.baseVersionId,
+        expectedRevision: commitValidatedRevision.value,
         changeReason: commitReason.value.trim(),
         reopenPhaseIds: commitReopenIds.value,
       },
     )
+
     commitOpen.value = false
     dirty.value = false
+    commitValidatedSnapshot.value = ''
+    commitValidatedRevision.value = null
     app.notify('正式计划已提交，新版本已生成。运行时状态与历史执行、验收事实保持不变。', 'success')
     await router.push(`/goals/${goalId.value}`)
   } catch (e) {
     commitError.value = errorMessage(e)
     if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') {
       conflict.value = true
-      app.notify('正式版本已变化。你的编辑和提交理由仍保留，请重新审阅最新版本。', 'error', true)
+      app.notify('正式版本或工作区 revision 已变化。你的编辑和提交理由仍保留，请重新审阅最新版本。', 'error', true)
     }
   } finally {
     committing.value = false
@@ -698,7 +898,7 @@ onBeforeUnmount(() => {
 
       <div class="plan-layout">
         <div class="plan-editor-main stack-lg">
-          <section class="card card-pad">
+          <section id="plan-section-goal" class="card card-pad">
             <div class="section-heading">
               <div>
                 <p class="eyebrow" style="margin-bottom: 0.25rem">01 / Goal</p>
@@ -741,14 +941,18 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="card card-pad">
+          <section id="plan-section-phases" class="card card-pad">
             <div class="section-heading">
               <div>
                 <p class="eyebrow" style="margin-bottom: 0.25rem">02 / Phases</p>
                 <h2 class="section-title">阶段</h2>
                 <p class="section-kicker">阶段用于组织递进式成果。一个 Goal 可以没有阶段；阶段顺序必须从 1 开始且连续。</p>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" @click="addPhase"><Plus :size="15" aria-hidden="true" />添加阶段</button>
+              <div class="cluster">
+                <button type="button" class="btn btn-ghost btn-sm" :disabled="plan.phases.length === 0" @click="setAllPhasesOpen(true)">全部展开</button>
+                <button type="button" class="btn btn-ghost btn-sm" :disabled="plan.phases.length === 0" @click="setAllPhasesOpen(false)">全部折叠</button>
+                <button type="button" class="btn btn-secondary btn-sm" @click="addPhase"><Plus :size="15" aria-hidden="true" />添加阶段</button>
+              </div>
             </div>
 
             <div v-if="plan.phases.length === 0" class="editor-empty">
@@ -825,14 +1029,18 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="card card-pad">
+          <section id="plan-section-tasks" class="card card-pad">
             <div class="section-heading">
               <div>
                 <p class="eyebrow" style="margin-bottom: 0.25rem">03 / Tasks</p>
                 <h2 class="section-title">任务正式定义</h2>
                 <p class="section-kicker">已有 Task 保持稳定 ID；这里只编辑正式定义，不编辑生命周期、日常优先级、日期或执行事实。</p>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" @click="addTask"><Plus :size="15" aria-hidden="true" />添加任务</button>
+              <div class="cluster">
+                <button type="button" class="btn btn-ghost btn-sm" :disabled="plan.tasks.length === 0" @click="setAllTasksOpen(true)">全部展开</button>
+                <button type="button" class="btn btn-ghost btn-sm" :disabled="plan.tasks.length === 0" @click="setAllTasksOpen(false)">全部折叠</button>
+                <button type="button" class="btn btn-secondary btn-sm" @click="addTask"><Plus :size="15" aria-hidden="true" />添加任务</button>
+              </div>
             </div>
 
             <div v-if="plan.tasks.length === 0" class="editor-empty">
@@ -914,7 +1122,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="card card-pad">
+          <section id="plan-section-dependencies" class="card card-pad">
             <div class="section-heading">
               <div>
                 <p class="eyebrow" style="margin-bottom: 0.25rem">04 / Dependencies</p>
@@ -923,16 +1131,54 @@ onBeforeUnmount(() => {
               </div>
               <button type="button" class="btn btn-secondary btn-sm" :disabled="plan.tasks.length < 2" @click="addDependency"><Plus :size="15" aria-hidden="true" />添加依赖</button>
             </div>
+            <div v-if="dependencyComposerOpen" class="dependency-composer">
+              <div class="field">
+                <label class="label" for="dependency-task">后续任务</label>
+                <select id="dependency-task" v-model="dependencyDraft.taskId" class="select">
+                  <option value="">请选择后续任务</option>
+                  <option
+                    v-for="task in plan.tasks"
+                    :key="task.id"
+                    :value="task.id"
+                    :disabled="task.id === dependencyDraft.dependsOnTaskId"
+                  >
+                    {{ task.title }}
+                  </option>
+                </select>
+              </div>
+
+              <div class="dependency-composer-arrow">依赖于</div>
+
+              <div class="field">
+                <label class="label" for="dependency-predecessor">前置任务</label>
+                <select id="dependency-predecessor" v-model="dependencyDraft.dependsOnTaskId" class="select">
+                  <option value="">请选择前置任务</option>
+                  <option
+                    v-for="task in plan.tasks"
+                    :key="task.id"
+                    :value="task.id"
+                    :disabled="task.id === dependencyDraft.taskId"
+                  >
+                    {{ task.title }}
+                  </option>
+                </select>
+              </div>
+
+              <div class="cluster">
+                <button type="button" class="btn btn-primary btn-sm" @click="confirmAddDependency">确认添加</button>
+                <button type="button" class="btn btn-ghost btn-sm" @click="dependencyComposerOpen = false">取消</button>
+              </div>
+            </div>
             <ul v-if="plan.taskDependencies.length" class="list-reset stack-sm">
               <li v-for="(dependency, index) in plan.taskDependencies" :key="`${dependency.taskId}-${dependency.dependsOnTaskId}-${index}`" class="dependency-row">
                 <label class="sr-only" :for="`dep-task-${index}`">需要先完成的任务的后续任务</label>
                 <select :id="`dep-task-${index}`" v-model="dependency.taskId" class="select">
-                  <option v-for="task in plan.tasks" :key="task.id" :value="task.id">{{ task.title }}</option>
+                  <option v-for="task in plan.tasks" :key="task.id" :value="task.id" :disabled="task.id === dependency.dependsOnTaskId">{{ task.title }}</option>
                 </select>
                 <span class="dep-arrow">依赖</span>
                 <label class="sr-only" :for="`dep-pre-${index}`">前置任务</label>
                 <select :id="`dep-pre-${index}`" v-model="dependency.dependsOnTaskId" class="select">
-                  <option v-for="task in plan.tasks" :key="task.id" :value="task.id">{{ task.title }}</option>
+                  <option v-for="task in plan.tasks" :key="task.id" :value="task.id" :disabled="task.id === dependency.taskId">{{ task.title }}</option>
                 </select>
                 <button type="button" class="icon-button danger-hover" :aria-label="`移除依赖 ${taskTitle(dependency.taskId)} 依赖 ${taskTitle(dependency.dependsOnTaskId)}`" @click="removeDependency(index)"><Trash2 :size="16" aria-hidden="true" /></button>
               </li>
@@ -940,7 +1186,7 @@ onBeforeUnmount(() => {
             <p v-else class="help">还没有任务前置依赖。只有当前置任务真正未完成时，下游任务才不具备正常执行资格。</p>
           </section>
 
-          <section class="card card-pad">
+          <section id="plan-section-environment" class="card card-pad">
             <div class="section-heading">
               <div>
                 <p class="eyebrow" style="margin-bottom: 0.25rem">05 / Environment</p>
@@ -948,15 +1194,40 @@ onBeforeUnmount(() => {
                 <p class="section-kicker">Environment 独立管理属于后续版本；MVP 保留正式计划中的环境关联和快照能力，不提前建设环境 CRUD 页面。</p>
               </div>
             </div>
-            <p v-if="plan.environmentRelations.length" class="small">当前计划保留了 {{ plan.environmentRelations.length }} 条环境关联；它们随正式版本快照保存，不因当前环境信息变化而改写历史。</p>
+            <template v-if="plan.environmentRelations.length">
+              <p class="small">
+                当前计划保留了 {{ plan.environmentRelations.length }} 条环境关联。以下信息来自当前 Working Plan，只读展示，不提供环境 CRUD。
+              </p>
+              <ul class="list-reset stack-sm environment-relation-list">
+                <li
+                  v-for="(relation, index) in plan.environmentRelations"
+                  :key="`${relation.taskId}-${relation.environmentId}-${index}`"
+                  class="environment-relation-item"
+                >
+                  <strong>{{ taskTitle(relation.taskId) }}</strong>
+                  <span class="tiny muted">Environment ID：{{ relation.environmentId }}</span>
+                </li>
+              </ul>
+            </template>
             <p v-else class="help">当前没有环境关联。MVP 不提供独立环境管理入口，因此这里不显示创建环境的功能。</p>
           </section>
         </div>
 
         <aside class="plan-sidebar stack-lg">
+          <section class="card card-pad plan-section-nav-card">
+            <h2 class="section-title" style="margin-bottom: 0.65rem">计划结构</h2>
+            <nav class="plan-section-nav" aria-label="Working Plan 编辑区域导航">
+              <a href="#plan-section-goal">01 · 目标正式定义</a>
+              <a href="#plan-section-phases">02 · 阶段（{{ plan.phases.length }}）</a>
+              <a href="#plan-section-tasks">03 · 任务（{{ plan.tasks.length }}）</a>
+              <a href="#plan-section-dependencies">04 · 任务前置依赖（{{ plan.taskDependencies.length }}）</a>
+              <a href="#plan-section-environment">05 · 正式环境关联（{{ plan.environmentRelations.length }}）</a>
+            </nav>
+          </section>
+
           <section class="card card-pad sidebar-sticky">
             <div class="section-heading" style="margin-bottom: 0.75rem">
-              <div><h2 class="section-title">变更摘要</h2><p class="section-kicker">工作区与当前正式 HEAD 的差异。</p></div>
+              <div><h2 class="section-title">变更摘要</h2><p class="section-kicker">{{ diffDisplayHint }}</p></div>
             </div>
             <div v-if="diff" class="diff-summary">
               <div class="diff-stat added"><strong>{{ diff.summary.added }}</strong><span>新增</span></div>
@@ -981,6 +1252,12 @@ onBeforeUnmount(() => {
               <div><h2 class="section-title">校验结果</h2><p class="section-kicker">草稿可以保存，但只有无阻断错误才能正式提交。</p></div>
             </div>
             <div v-if="!validation" class="help">还没有运行校验。点击上方「校验计划」查看阻断错误、警告与需要确认的事项。</div>
+            <div v-else-if="!validationIsCurrent" class="alert alert-warning" role="status">
+              <strong>{{ validationDisplayState }}</strong>
+              <p class="small" style="margin: 0.35rem 0 0">
+                当前显示的旧校验结果不适用于最新编辑内容。请重新校验当前草稿；旧错误和警告不再作为当前计划的校验结论。
+              </p>
+            </div>
             <template v-else>
               <div class="alert" :class="validation.valid ? 'alert-success' : 'alert-danger'" role="status">
                 <strong>{{ validation.valid ? '校验通过' : '校验未通过' }}</strong>
@@ -1021,6 +1298,9 @@ onBeforeUnmount(() => {
     >
       <div v-if="plan && workspace" class="commit-content">
         <div v-if="commitError" class="alert alert-danger" role="alert">{{ commitError }}</div>
+        <div v-if="!canSubmitCommit" class="alert alert-warning" role="alert">
+          当前计划或工作区状态已经不同于本次审阅时的快照。为避免提交未经校验的内容，请返回编辑页重新保存、校验并审阅。
+        </div>
         <div class="card-soft">
           <h3 class="commit-section-title">当前基准</h3>
           <p class="small" style="margin: 0">当前正式 HEAD：<strong>{{ currentBaseLabel }}</strong> · 工作区 revision {{ workspace.revision }} · 提交后会创建 V{{ (overview?.headVersion?.versionNumber ?? 0) + 1 }}，父版本为当前 HEAD。</p>
@@ -1041,7 +1321,7 @@ onBeforeUnmount(() => {
           <p v-if="!diff?.changes.length" class="help">没有正式定义差异；本次提交仅用于明确重新打开已验收阶段。</p>
         </div>
 
-        <div v-if="allErrors.length || allWarnings.length || allConfirmations.length" class="card-soft">
+        <div v-if="validationIsCurrent && (allErrors.length || allWarnings.length || allConfirmations.length)" class="card-soft">
           <h3 class="commit-section-title">校验提醒</h3>
           <ul v-if="allErrors.length" class="validation-list error-list"><li v-for="(item, index) in allErrors" :key="index">{{ item.message }}</li></ul>
           <ul v-if="allWarnings.length" class="validation-list warning-list"><li v-for="(item, index) in allWarnings" :key="index">{{ item.message }}</li></ul>
@@ -1072,7 +1352,7 @@ onBeforeUnmount(() => {
       </div>
       <template #footer>
         <button type="button" class="btn btn-secondary" :disabled="committing" @click="commitOpen = false">返回继续审阅</button>
-        <button type="button" class="btn btn-primary" :disabled="committing" :aria-busy="committing" @click="submitCommit">
+        <button type="button" class="btn btn-primary" :disabled="!canSubmitCommit" :aria-busy="committing" @click="submitCommit">
           <LoaderCircle v-if="committing" :size="17" class="spin" aria-hidden="true" /><GitCommitHorizontal v-else :size="17" aria-hidden="true" />正式提交 V{{ (overview?.headVersion?.versionNumber ?? 0) + 1 }}
         </button>
       </template>
@@ -1187,6 +1467,31 @@ onBeforeUnmount(() => {
 
 .plan-sidebar {
   min-width: 0;
+}
+
+.plan-section-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.plan-section-nav a {
+  display: block;
+  padding: 0.48rem 0.55rem;
+  border-radius: 8px;
+  color: var(--color-muted-foreground);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.plan-section-nav a:hover {
+  color: var(--color-primary-strong);
+  background: var(--color-primary-soft);
+  text-decoration: none;
+}
+
+.plan-layout section[id] {
+  scroll-margin-top: 1rem;
 }
 
 .editor-empty {
@@ -1337,6 +1642,40 @@ onBeforeUnmount(() => {
   font-size: 0.76rem;
   font-weight: 650;
   color: var(--color-muted-foreground);
+}
+
+.dependency-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 0.75rem;
+  margin: 0.8rem 0;
+  padding: 0.85rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+}
+
+.dependency-composer-arrow {
+  padding-bottom: 0.7rem;
+  color: var(--color-muted-foreground);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.environment-relation-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface-soft);
+}
+
+.environment-relation-item strong {
+  color: var(--color-primary-dark);
+  font-size: 0.82rem;
 }
 
 .danger-hover {
@@ -1563,6 +1902,14 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 720px) {
+  .dependency-composer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dependency-composer-arrow {
+    padding: 0;
+  }
+
   .plan-sidebar {
     grid-template-columns: minmax(0, 1fr);
   }

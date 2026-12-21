@@ -145,12 +145,13 @@ export async function commitWorkspace(
   app: FastifyInstance,
   goalId: string,
   reason: string,
-  options: { baseVersionId?: string; reopenPhaseIds?: string[] } = {},
+  options: { baseVersionId?: string; expectedRevision?: number; reopenPhaseIds?: string[] } = {},
 ): Promise<any> {
   const workspace = await getWorkspace(app, goalId)
   return ok(
     api(app, 'POST', `/api/v1/goals/${goalId}/working-plan/commit`, {
       baseVersionId: options.baseVersionId ?? workspace.baseVersionId,
+      expectedRevision: options.expectedRevision ?? workspace.revision,
       changeReason: reason,
       reopenPhaseIds: options.reopenPhaseIds ?? [],
     }),
