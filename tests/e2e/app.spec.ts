@@ -169,11 +169,13 @@ test('移动端信息架构：六项一级导航可用、页面不产生横向�
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false)
 })
 
-test('总览入口与旧路由兼容：根路径进入总览占位页，一级导航与设置入口保持可用', async ({ page }) => {
+test('总览入口与旧路由兼容：根路径进入真实总览页，一级导航与设置入口保持可用', async ({ page }) => {
   await page.goto('/')
   await expect(page).toHaveURL(/\/overview$/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('总览')
-  await expect(page.getByText('总览数据尚未接入')).toBeVisible()
+  await expect(page.getByText('了解当前进展，明确下一步行动。')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '下一步行动' })).toBeVisible()
+  await expect(page.getByTestId('today-digest-section')).toBeVisible()
 
   const desktopNav = page.getByRole('navigation', { name: '一级导航' })
   await expect(desktopNav.getByRole('link')).toHaveCount(5)
