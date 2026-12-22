@@ -213,7 +213,7 @@ test('Overview 真实数据：统计、下一步行动、待处理、今日阻�
 
   await page.getByTestId('choose-other-task').click()
   await expect(page).toHaveURL(/\/tasks$/)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('下一步具体要做什么？')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('任务中心')
   await page.goBack()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('总览')
 

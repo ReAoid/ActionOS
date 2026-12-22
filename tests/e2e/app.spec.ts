@@ -371,7 +371,7 @@ test('总览入口与旧路由兼容：根路径进入真实总览页，一级�
   await page.goto('/goals')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('我的目标')
   await page.goto('/tasks')
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('下一步具体要做什么？')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('任务中心')
   await page.goto('/records')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('已经发生的行动，是事实。')
   await page.goto('/settings')

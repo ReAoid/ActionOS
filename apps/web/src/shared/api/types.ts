@@ -118,6 +118,8 @@ export interface Task {
 export interface TaskListItem extends Task {
   goalTitle: string | null
   phaseName: string | null
+  goalAvailable: boolean
+  phaseAvailable: boolean | null
   latestExecution: { id: string; status: RecordStatus; result: ExecutionResult | null; recordDate: string | null } | null
 }
 

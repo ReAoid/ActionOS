@@ -3,6 +3,7 @@ import type { WorkingPlan } from '@actionos/schemas'
 import {
   api,
   commitWorkspace,
+  confirmRecord,
   createGoal,
   createHarness,
   createPlanFixture,
@@ -434,5 +435,224 @@ describe('Working Plan 与 PlanVersion', () => {
     expect(() => h.ctx.database.raw.prepare('UPDATE plan_versions SET change_reason = ? WHERE id = ?').run('篡改', versionId)).toThrow()
     expect(() => h.ctx.database.raw.prepare('DELETE FROM plan_versions WHERE id = ?').run(versionId)).toThrow()
     expect((await api(h.app, 'DELETE', `/api/v1/plan-versions/${versionId}`)).statusCode).toBe(404)
+  })
+})
+
+describe('任务列表查询与父级可用性', () => {
+  async function removeTaskFromPlan(goalId: string, taskId: string) {
+    const ws = await getWorkspace(h.app, goalId)
+    const plan = ws.plan as WorkingPlan
+    plan.tasks = plan.tasks.filter((task) => task.id !== taskId)
+    plan.taskDependencies = plan.taskDependencies.filter(
+      (dependency) => dependency.taskId !== taskId && dependency.dependsOnTaskId !== taskId,
+    )
+    const saved = await saveWorkspace(h.app, goalId, plan, ws)
+    return commitWorkspace(h.app, goalId, '从当前计划移出任务', { baseVersionId: saved.baseVersionId })
+  }
+
+  it('返回 goalAvailable / phaseAvailable，正常目标与阶段、无阶段任务及旧字段保持不变', async () => {
+    const fixture = await createPlanFixture(h.app, {
+      phases: [{ name: '阶段一' }],
+      tasks: [
+        { title: '阶段任务', phaseIndex: 0 },
+        { title: '无阶段任务', phaseIndex: null },
+      ],
+    })
+    const body = (await api(h.app, 'GET', '/api/v1/tasks?pageSize=20')).json()
+    expect(body.success).toBe(true)
+    expect(body.meta.pagination.total).toBe(2)
+
+    const phaseTask = body.data.find((task: any) => task.id === fixture.tasks[0]!.id)
+    expect(phaseTask).toMatchObject({
+      id: fixture.tasks[0]!.id,
+      goalId: fixture.goalId,
+      goalTitle: '通过考试',
+      phaseName: '阶段一',
+      goalAvailable: true,
+      phaseAvailable: true,
+      latestExecution: null,
+      status: 'TODO',
+      removedFromPlanAt: null,
+      deletedAt: null,
+    })
+    expect(phaseTask.phaseId).toBe(fixture.phases[0]!.id)
+    expect(phaseTask).toHaveProperty('description')
+    expect(phaseTask).toHaveProperty('completionCriteria')
+    expect(phaseTask).toHaveProperty('execution30')
+
+    const unphasedTask = body.data.find((task: any) => task.id === fixture.tasks[1]!.id)
+    expect(unphasedTask).toMatchObject({
+      goalTitle: '通过考试',
+      phaseId: null,
+      phaseName: null,
+      goalAvailable: true,
+      phaseAvailable: null,
+    })
+  })
+
+  it('父级软删除后任务仍按原规则返回，可用性字段准确降级；恢复后重新可用', async () => {
+    const fixture = await createPlanFixture(h.app, {
+      phases: [{ name: '阶段一' }],
+      tasks: [{ title: '父级测试任务', phaseIndex: 0 }],
+    })
+    const goalId = fixture.goalId
+    const phaseId = fixture.phases[0]!.id
+    const taskId = fixture.tasks[0]!.id
+
+    await ok(api(h.app, 'DELETE', `/api/v1/goals/${goalId}`))
+    const afterGoalDelete = (await api(h.app, 'GET', '/api/v1/tasks?pageSize=20')).json()
+    expect(afterGoalDelete.meta.pagination.total).toBe(1)
+    expect(afterGoalDelete.data[0]).toMatchObject({
+      id: taskId,
+      goalId,
+      goalTitle: '通过考试',
+      phaseName: '阶段一',
+      goalAvailable: false,
+      phaseAvailable: true,
+      deletedAt: null,
+    })
+    const withDeletedGoal = (await api(h.app, 'GET', '/api/v1/tasks?includeDeleted=true')).json()
+    expect(withDeletedGoal.data[0]).toMatchObject({ id: taskId, goalAvailable: false, phaseAvailable: true })
+
+    await ok(api(h.app, 'POST', `/api/v1/goals/${goalId}/restore`))
+    const afterGoalRestore = (await api(h.app, 'GET', '/api/v1/tasks')).json()
+    expect(afterGoalRestore.data[0]).toMatchObject({ id: taskId, goalAvailable: true, phaseAvailable: true })
+
+    await ok(api(h.app, 'DELETE', `/api/v1/phases/${phaseId}`))
+    const afterPhaseDelete = (await api(h.app, 'GET', '/api/v1/tasks')).json()
+    expect(afterPhaseDelete.meta.pagination.total).toBe(1)
+    expect(afterPhaseDelete.data[0]).toMatchObject({
+      id: taskId,
+      goalTitle: '通过考试',
+      phaseName: '阶段一',
+      goalAvailable: true,
+      phaseAvailable: false,
+    })
+    const withDeletedPhase = (await api(h.app, 'GET', '/api/v1/tasks?includeDeleted=true')).json()
+    expect(withDeletedPhase.data[0]).toMatchObject({ id: taskId, goalAvailable: true, phaseAvailable: false })
+
+    await ok(api(h.app, 'POST', `/api/v1/phases/${phaseId}/restore`))
+    const afterPhaseRestore = (await api(h.app, 'GET', '/api/v1/tasks')).json()
+    expect(afterPhaseRestore.data[0]).toMatchObject({ id: taskId, goalAvailable: true, phaseAvailable: true })
+  })
+
+  it('默认范围包含已完成和已取消，排除已移出与已软删除；include 参数保持“是否包含”语义', async () => {
+    const fixture = await createPlanFixture(h.app, {
+      phases: [{ name: '阶段一' }],
+      tasks: [
+        { title: '待执行任务', phaseIndex: 0 },
+        { title: '已完成任务', phaseIndex: 0 },
+        { title: '已取消任务', phaseIndex: 0 },
+        { title: '已移出任务', phaseIndex: 0 },
+        { title: '已删除任务', phaseIndex: 0 },
+      ],
+    })
+    const [todo, completed, cancelled, removed, deleted] = fixture.tasks
+    await ok(api(h.app, 'POST', `/api/v1/phases/${fixture.phases[0]!.id}/actions`, { action: 'START' }))
+    await ok(api(h.app, 'POST', `/api/v1/tasks/${completed!.id}/actions`, { action: 'START' }))
+    await ok(api(h.app, 'POST', `/api/v1/tasks/${completed!.id}/actions`, { action: 'COMPLETE' }))
+    await ok(api(h.app, 'POST', `/api/v1/tasks/${cancelled!.id}/actions`, { action: 'CANCEL' }))
+    await removeTaskFromPlan(fixture.goalId, removed!.id)
+    await ok(api(h.app, 'DELETE', `/api/v1/tasks/${deleted!.id}`))
+
+    const defaultList = (await api(h.app, 'GET', '/api/v1/tasks?pageSize=20')).json()
+    expect(defaultList.meta.pagination.total).toBe(3)
+    expect(defaultList.data.map((task: any) => task.id).sort()).toEqual(
+      [todo!.id, completed!.id, cancelled!.id].sort(),
+    )
+    expect(defaultList.data.map((task: any) => task.status).sort()).toEqual(['CANCELLED', 'COMPLETED', 'TODO'])
+
+    const withRemoved = (await api(h.app, 'GET', '/api/v1/tasks?includeRemoved=true&pageSize=20')).json()
+    expect(withRemoved.meta.pagination.total).toBe(4)
+    expect(withRemoved.data.map((task: any) => task.id)).toContain(removed!.id)
+    expect(withRemoved.data.map((task: any) => task.id)).not.toContain(deleted!.id)
+
+    const withDeleted = (await api(h.app, 'GET', '/api/v1/tasks?includeDeleted=true&pageSize=20')).json()
+    expect(withDeleted.meta.pagination.total).toBe(4)
+    expect(withDeleted.data.map((task: any) => task.id)).toContain(deleted!.id)
+    expect(withDeleted.data.map((task: any) => task.id)).not.toContain(removed!.id)
+
+    const withBoth = (await api(h.app, 'GET', '/api/v1/tasks?includeRemoved=true&includeDeleted=true&pageSize=20')).json()
+    expect(withBoth.meta.pagination.total).toBe(5)
+    expect(withBoth.data.map((task: any) => task.id).sort()).toEqual(
+      [todo!.id, completed!.id, cancelled!.id, removed!.id, deleted!.id].sort(),
+    )
+    const bothRemovedAndDeleted = withBoth.data.find((task: any) => task.id === removed!.id)
+    expect(bothRemovedAndDeleted.removedFromPlanAt).not.toBeNull()
+    const deletedTask = withBoth.data.find((task: any) => task.id === deleted!.id)
+    expect(deletedTask.deletedAt).not.toBeNull()
+    expect(deletedTask.removedFromPlanAt).toBeNull()
+  })
+
+  it('分页、最近更新排序、最近执行字段与软删除恢复历史事实保持不变', async () => {
+    const fixture = await createPlanFixture(h.app, {
+      phases: [{ name: '阶段一' }],
+      tasks: [
+        { title: '任务一', phaseIndex: 0 },
+        { title: '任务二', phaseIndex: 0 },
+        { title: '任务三', phaseIndex: 0 },
+      ],
+    })
+    const [task1, task2, task3] = fixture.tasks
+    const phaseId = fixture.phases[0]!.id
+    await ok(api(h.app, 'POST', `/api/v1/phases/${phaseId}/actions`, { action: 'START' }))
+
+    const page1 = (await api(h.app, 'GET', '/api/v1/tasks?page=1&pageSize=2')).json()
+    expect(page1.meta.pagination).toEqual({ page: 1, pageSize: 2, total: 3, totalPages: 2 })
+    expect(page1.data).toHaveLength(2)
+    const page2 = (await api(h.app, 'GET', '/api/v1/tasks?page=2&pageSize=2')).json()
+    expect(page2.meta.pagination).toEqual({ page: 2, pageSize: 2, total: 3, totalPages: 2 })
+    expect(page2.data).toHaveLength(1)
+
+    // 更新一个任务的 updatedAt 后，它应排到列表首位，排序语义仍为 updatedAt DESC。
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await ok(api(h.app, 'PATCH', `/api/v1/tasks/${task2!.id}/runtime`, { priority: 'HIGH' }))
+    const reordered = (await api(h.app, 'GET', '/api/v1/tasks?pageSize=20')).json()
+    expect(reordered.data[0].id).toBe(task2!.id)
+
+    const pending = await scheduleTask(h.app, task1!.id, '2026-12-22', { plannedTime: '09:00', estimatedDuration: 30 })
+    let listed = (await api(h.app, 'GET', '/api/v1/tasks?pageSize=20')).json()
+    expect(listed.data.find((task: any) => task.id === task1!.id).latestExecution).toEqual({
+      id: pending.id,
+      status: 'PENDING',
+      result: null,
+      recordDate: '2026-12-22',
+    })
+
+    const confirmed = await confirmRecord(h.app, pending.id, 100, {
+      actualDate: '2026-12-22',
+      actualContent: '完成全部内容',
+    })
+    listed = (await api(h.app, 'GET', '/api/v1/tasks?pageSize=20')).json()
+    expect(listed.data.find((task: any) => task.id === task1!.id).latestExecution).toEqual({
+      id: confirmed.id,
+      status: 'CONFIRMED',
+      result: 100,
+      recordDate: '2026-12-22',
+    })
+
+    // 软删除只设置 deletedAt；恢复后任务状态、计划归属与历史执行事实保持不变。
+    await ok(api(h.app, 'DELETE', `/api/v1/tasks/${task3!.id}`))
+    const withDeleted = (await api(h.app, 'GET', '/api/v1/tasks?includeDeleted=true&pageSize=20')).json()
+    expect(withDeleted.data.find((task: any) => task.id === task3!.id).deletedAt).not.toBeNull()
+    expect(withDeleted.data.find((task: any) => task.id === task3!.id).removedFromPlanAt).toBeNull()
+
+    const restored = await ok(api(h.app, 'POST', `/api/v1/tasks/${task3!.id}/restore`))
+    expect(restored).toMatchObject({
+      id: task3!.id,
+      status: 'TODO',
+      removedFromPlanAt: null,
+      deletedAt: null,
+    })
+    const detail = await ok(api(h.app, 'GET', `/api/v1/tasks/${task3!.id}`))
+    expect(detail.status).toBe('TODO')
+    expect(detail.removedFromPlanAt).toBeNull()
+    expect(detail.executionRecords).toEqual([])
+
+    const task1Detail = await ok(api(h.app, 'GET', `/api/v1/tasks/${task1!.id}`))
+    expect(task1Detail.status).toBe('TODO')
+    expect(task1Detail.executionRecords).toHaveLength(1)
+    expect(task1Detail.executionRecords[0].id).toBe(pending.id)
+    expect(task1Detail.executionRecords[0].result).toBe(100)
   })
 })

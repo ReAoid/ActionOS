@@ -32,10 +32,14 @@ export class TaskService {
     const phaseRows = new Map(repos.phases.listAll().map((row) => [row.id, row]))
     const items = rows.map((task) => {
       const latest = repos.executions.findLatestByTask(task.id)
+      const goal = goalRows.get(task.goalId)
+      const phase = task.phaseId ? phaseRows.get(task.phaseId) : undefined
       return {
         ...taskDto(task),
-        goalTitle: goalRows.get(task.goalId)?.title ?? null,
-        phaseName: task.phaseId ? phaseRows.get(task.phaseId)?.name ?? null : null,
+        goalTitle: goal?.title ?? null,
+        phaseName: task.phaseId ? phase?.name ?? null : null,
+        goalAvailable: Boolean(goal && !goal.deletedAt),
+        phaseAvailable: task.phaseId ? Boolean(phase && !phase.deletedAt) : null,
         latestExecution: latest
           ? {
               id: latest.id,
