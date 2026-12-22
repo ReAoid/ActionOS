@@ -343,6 +343,7 @@ export const executionQuerySchema = paginationQuerySchema.extend({
   taskId: idSchema.optional(),
   goalId: idSchema.optional(),
   phaseId: idSchema.optional(),
+  snapshotPhaseId: idSchema.optional(),
   status: z.enum(RECORD_STATUSES).optional(),
   result: z.enum(EXECUTION_RESULT_VALUES).optional(),
   recordDate: dateStringSchema.optional(),

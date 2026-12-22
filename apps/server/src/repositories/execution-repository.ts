@@ -59,6 +59,13 @@ export class ExecutionRecordRepository {
     if (query.taskId) conditions.push(eq(executionRecords.taskId, query.taskId))
     if (query.goalId) conditions.push(eq(tasks.goalId, query.goalId))
     if (query.phaseId) conditions.push(eq(tasks.phaseId, query.phaseId))
+    if (query.snapshotPhaseId) {
+      // Historical phase ownership comes from the immutable snapshot saved on the
+      // record, not from the task's current phase_id. Use exact JSON extraction.
+      conditions.push(
+        sql`json_extract(${executionRecords.taskSnapshotJson}, '$.phaseId') = ${query.snapshotPhaseId}`,
+      )
+    }
     if (query.status) conditions.push(eq(executionRecords.status, query.status))
     if (query.result) conditions.push(eq(executionRecords.result, query.result))
     if (query.plannedDate) conditions.push(eq(executionRecords.plannedDate, query.plannedDate))
