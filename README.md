@@ -61,6 +61,10 @@ pnpm start
 
 目录内包含 `action-os.sqlite`、`backups/` 等。数据库和备份与程序代码、构建产物分离，升级程序文件不会覆盖用户数据。
 
+也可以在设置页的「应用信息与数据目录」中直接修改本地数据目录：填写本机绝对路径（目标需为空文件夹或尚不存在），系统会在线备份当前数据库（包含 WAL 内容）、复制 `backups/`、`exports/`、`imports/`、`logs/` 到新目录，校验通过后立即切换并写入用户配置文件（Windows `%APPDATA%\ActionOS\config.json`、macOS `~/Library/Preferences/ActionOS/config.json`、Linux `~/.config/action-os/config.json`），下次启动继续使用新目录；原目录数据保留作为回退副本。
+
+数据目录优先级：环境变量 `ACTIONOS_DATA_DIR`（此时设置页只读，不可覆盖）> 设置页保存的数据目录 > 平台默认目录。
+
 开发或演示时可以用独立数据目录：
 
 ```powershell

@@ -77,6 +77,10 @@ export class BackupService {
     return this.restoring
   }
 
+  get isBusy(): boolean {
+    return this.active || this.restoring
+  }
+
   private async exclusive<T>(fn: () => Promise<T>): Promise<T> {
     if (this.active) {
       throw appError('BUSINESS_RULE_VIOLATION', '已有备份或恢复操作正在进行，请稍后重试。')

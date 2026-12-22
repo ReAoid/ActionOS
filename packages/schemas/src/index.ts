@@ -283,6 +283,7 @@ export const workingPlanRestoreSchema = z
 
 export const timeZoneUpdateSchema = z.object({ timeZone: trimmed(1, 100) }).strict()
 export const settingsPatchSchema = z.object({ timeZone: trimmed(1, 100).optional() }).strict()
+export const dataDirectoryUpdateSchema = z.object({ dataDirectory: trimmed(1, 1000) }).strict()
 
 export const backupValidateBodySchema = z.object({ backupId: idSchema }).strict()
 export const backupRestoreBodySchema = z

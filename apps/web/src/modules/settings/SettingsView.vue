@@ -6,6 +6,7 @@ import {
   Clock3,
   Database,
   Download,
+  FolderOpen,
   HardDrive,
   Info,
   LoaderCircle,
@@ -31,6 +32,12 @@ const timezoneDraft = ref('')
 const timezoneSaving = ref(false)
 const timezoneError = ref('')
 const timezoneMessage = ref('')
+const dataDirDraft = ref('')
+const dataDirSaving = ref(false)
+const dataDirError = ref('')
+const dataDirMessage = ref('')
+const dataDirConfirmOpen = ref(false)
+const pendingDataDir = ref('')
 const backupBusy = ref('')
 const backupError = ref('')
 const uploadedBackup = ref<Backup | null>(null)
@@ -55,6 +62,8 @@ const commonTimeZones = [
   'Australia/Sydney',
 ]
 
+const dataDirEditable = computed(() => settings.value?.dataDirectorySource !== 'env')
+
 const backupStats = computed(() => ({
   total: backups.value.length,
   valid: backups.value.filter((backup) => backup.valid).length,
@@ -66,6 +75,7 @@ async function loadSettings() {
     const result = await api.get<Settings>('/settings')
     settings.value = result.data
     timezoneDraft.value = result.data.timeZone
+    dataDirDraft.value = result.data.dataDirectory
     await app.loadSettings()
   } catch (e) {
     error.value = errorMessage(e)
@@ -110,6 +120,52 @@ async function saveTimeZone() {
     timezoneError.value = errorMessage(e)
   } finally {
     timezoneSaving.value = false
+  }
+}
+
+function askChangeDataDir() {
+  if (!settings.value || dataDirSaving.value) return
+  dataDirError.value = ''
+  dataDirMessage.value = ''
+  const next = dataDirDraft.value.trim()
+  if (!next) {
+    dataDirError.value = '请填写新的本地数据目录绝对路径。'
+    return
+  }
+  if (next === settings.value.dataDirectory) {
+    dataDirError.value = '新数据目录与当前数据目录相同，无需修改。'
+    return
+  }
+  pendingDataDir.value = next
+  dataDirConfirmOpen.value = true
+}
+
+function cancelChangeDataDir() {
+  if (dataDirSaving.value) return
+  dataDirConfirmOpen.value = false
+  pendingDataDir.value = ''
+}
+
+async function confirmChangeDataDir() {
+  if (!pendingDataDir.value || dataDirSaving.value) return
+  dataDirSaving.value = true
+  dataDirError.value = ''
+  dataDirMessage.value = ''
+  try {
+    const result = await api.put<Settings>('/settings/data-directory', { dataDirectory: pendingDataDir.value })
+    settings.value = result.data
+    dataDirDraft.value = result.data.dataDirectory
+    dataDirConfirmOpen.value = false
+    pendingDataDir.value = ''
+    dataDirMessage.value = `本地数据目录已迁移到 ${result.data.dataDirectory}，并已通过完整性与 Schema 校验。原目录数据已保留作为回退副本。`
+    app.notify('本地数据目录已更新并立即生效。', 'success')
+    await app.loadSettings()
+    await loadBackups()
+  } catch (e) {
+    dataDirError.value = errorMessage(e)
+    app.notify(dataDirError.value, 'error')
+  } finally {
+    dataDirSaving.value = false
   }
 }
 
@@ -267,7 +323,7 @@ onMounted(() => void load())
             <div>
               <p class="eyebrow" style="margin-bottom: 0.25rem">02 / Application</p>
               <h2 class="section-title">应用信息与数据目录</h2>
-              <p class="section-kicker">只读显示。程序文件、构建产物与业务数据分开保存。</p>
+              <p class="section-kicker">程序文件、构建产物与业务数据分开保存；本地数据目录可按需迁移。</p>
             </div>
             <span class="icon-tile" aria-hidden="true"><Info :size="21" /></span>
           </div>
@@ -275,9 +331,42 @@ onMounted(() => void load())
             <div><dt>应用版本</dt><dd>{{ settings.appVersion }}</dd></div>
             <div><dt>数据库 Schema 版本</dt><dd>{{ settings.schemaVersion }}</dd></div>
             <div><dt>本地数据目录</dt><dd class="mono small">{{ settings.dataDirectory }}</dd></div>
+            <div><dt>目录来源</dt><dd>{{ settings.dataDirectorySource === 'env' ? '环境变量 ACTIONOS_DATA_DIR' : settings.dataDirectorySource === 'saved' ? '设置页保存' : '系统默认位置' }}</dd></div>
             <div><dt>本地服务状态</dt><dd><span class="badge" :class="app.health === 'ok' ? 'badge-success' : app.health === 'checking' ? 'badge-pending' : 'badge-danger'">{{ app.health === 'ok' ? '正常' : app.health === 'checking' ? '检查中' : '不可用' }}</span></dd></div>
             <div><dt>架构</dt><dd>本地优先 Web MVP · 模块化单体</dd></div>
           </dl>
+
+          <form class="stack data-dir-form" @submit.prevent="askChangeDataDir">
+            <div class="field">
+              <label class="label" for="data-dir-input">修改本地数据目录</label>
+              <input
+                id="data-dir-input"
+                v-model="dataDirDraft"
+                class="input mono"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="例如 D:\ActionOS\data 或 /Users/you/ActionOS/data"
+                :disabled="!dataDirEditable || dataDirSaving"
+                :aria-invalid="Boolean(dataDirError)"
+              />
+              <p v-if="dataDirEditable" class="help">填写本机绝对路径，目标目录需为空文件夹或尚不存在。修改后数据库与 backups / exports / imports / logs 会迁移到新目录并立即生效，之后启动也会继续使用新目录。</p>
+              <p v-else class="help">当前数据目录由环境变量 <strong>ACTIONOS_DATA_DIR</strong> 指定，页面内不可修改；请修改启动环境后重启服务。</p>
+              <p v-if="dataDirError" class="error-text" role="alert">{{ dataDirError }}</p>
+            </div>
+            <div v-if="dataDirEditable" class="alert alert-info">
+              迁移会使用 SQLite 在线备份 API 复制当前数据库（包含尚未合并的 WAL 内容），校验完整性与 Schema 后切换；原目录数据会保留作为回退副本，可稍后手动清理。迁移期间其他业务操作会暂停。
+            </div>
+            <div v-if="dataDirMessage" class="alert alert-success" role="status">{{ dataDirMessage }}</div>
+            <button
+              v-if="dataDirEditable"
+              type="submit"
+              class="btn btn-primary"
+              :disabled="dataDirSaving || !dataDirDraft.trim() || dataDirDraft.trim() === settings.dataDirectory"
+            >
+              <LoaderCircle v-if="dataDirSaving" :size="16" class="spin" aria-hidden="true" /><FolderOpen v-else :size="16" aria-hidden="true" />保存并迁移数据目录
+            </button>
+          </form>
+
           <p class="help" style="margin-top: 0.8rem">核心业务不需要 AI API Key，也不依赖外部网络。应用不会自动向外部 AI 服务上传业务数据。</p>
         </section>
       </div>
@@ -377,6 +466,20 @@ onMounted(() => void load())
     </template>
 
     <ConfirmDialog
+      :open="dataDirConfirmOpen"
+      title="迁移本地数据目录"
+      :message="settings ? `即将把本地数据目录从：\n${settings.dataDirectory}\n\n迁移到：\n${pendingDataDir}\n\n系统会复制当前 SQLite 数据库（含 WAL 内容）以及 backups、exports、imports、logs 到新目录，校验通过后立即切换，并在下次启动时继续使用新目录。原目录数据会保留作为回退副本。迁移期间请勿关闭服务或断电。` : ''"
+      confirm-label="确认迁移数据目录"
+      cancel-label="取消"
+      tone="danger"
+      :loading="dataDirSaving"
+      @cancel="cancelChangeDataDir"
+      @confirm="confirmChangeDataDir"
+    >
+      <div v-if="dataDirError" class="alert alert-danger" role="alert">{{ dataDirError }}</div>
+    </ConfirmDialog>
+
+    <ConfirmDialog
       :open="restoreOpen"
       title="恢复备份会整体替换当前数据"
       :message="restoreTarget ? `即将恢复：${restoreTarget.fileName}（${formatDateTime(restoreTarget.createdAt)}）。\n\n这会用该备份整体替换当前本地数据库，不是把备份中的部分记录合并到现有数据。当前数据中在该备份之后创建或修改的目标、任务、计划版本、执行记录、反馈和验收记录将不再出现在恢复后的数据库中。\n\n系统会先自动为当前数据创建安全备份。恢复前还会再次验证待恢复文件；恢复失败会尝试保留或回滚当前数据。` : ''"
@@ -452,6 +555,12 @@ onMounted(() => void load())
   margin: 0;
   font-size: 0.86rem;
   overflow-wrap: anywhere;
+}
+
+.data-dir-form {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border);
 }
 
 .backup-stats {

@@ -13,6 +13,7 @@ import {
   backupValidateBodySchema,
   batchConfirmSchema,
   confirmRecordSchema,
+  dataDirectoryUpdateSchema,
   executionQuerySchema,
   feedbackCreateSchema,
   feedbackPatchSchema,
@@ -72,6 +73,19 @@ function workspaceHeaders(reply: FastifyReply, workspace: { etag: string; revisi
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { services } = ctx
   const p = API_PREFIX
+
+  const settingsPayload = () => {
+    const tz = services.settings.getTimeZoneSetting()
+    return {
+      timeZone: tz.timeZone,
+      businessTimezone: tz.timeZone,
+      updatedAt: tz.updatedAt,
+      schemaVersion: SCHEMA_VERSION,
+      appVersion: APP_VERSION,
+      dataDirectory: ctx.config.dataDir,
+      dataDirectorySource: ctx.config.dataDirSource,
+    }
+  }
 
   app.get(`${p}/health`, async (_request, reply) => {
     ctx.database.raw.prepare('SELECT 1').get()
@@ -360,15 +374,12 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return sendSuccess(reply, services.settings.setTimeZone(input.timeZone))
   })
   app.get(`${p}/settings`, async (_request, reply) => {
-    const tz = services.settings.getTimeZoneSetting()
-    return sendSuccess(reply, {
-      timeZone: tz.timeZone,
-      businessTimezone: tz.timeZone,
-      updatedAt: tz.updatedAt,
-      schemaVersion: SCHEMA_VERSION,
-      appVersion: APP_VERSION,
-      dataDirectory: ctx.config.dataDir,
-    })
+    return sendSuccess(reply, settingsPayload())
+  })
+  app.put(`${p}/settings/data-directory`, async (request, reply) => {
+    const input = parseWith(dataDirectoryUpdateSchema, request.body)
+    const result = await services.settings.changeDataDirectory(input.dataDirectory)
+    return sendSuccess(reply, { ...settingsPayload(), previousDataDirectory: result.previousDataDirectory })
   })
   app.patch(`${p}/settings`, async (request, reply) => {
     const input = parseWith(settingsPatchSchema, request.body)

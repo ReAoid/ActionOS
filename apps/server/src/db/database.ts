@@ -48,7 +48,7 @@ export class AppDatabase {
   db!: AppDb
   private opened = false
 
-  constructor(readonly databasePath: string) {}
+  constructor(public databasePath: string) {}
 
   open(): void {
     if (this.opened) return
@@ -113,6 +113,12 @@ export class AppDatabase {
 
   reopen(): void {
     this.opened = false
+    this.open()
+  }
+
+  openAt(databasePath: string): void {
+    this.close()
+    this.databasePath = databasePath
     this.open()
   }
 

@@ -317,6 +317,8 @@ export interface Settings {
   schemaVersion: number
   appVersion: string
   dataDirectory: string
+  dataDirectorySource: 'env' | 'saved' | 'default'
+  previousDataDirectory?: string
 }
 
 export type AiPromptOutputMode = 'JSON' | 'TEXT'

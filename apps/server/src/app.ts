@@ -55,7 +55,8 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<{ app:
   }
   const database = new AppDatabase(config.databasePath)
   database.open()
-  const settings = new SettingsService(database)
+  const backup = new BackupService(database, config)
+  const settings = new SettingsService(database, config, backup)
   settings.ensureDefaults()
   const services: AppServices = {
     settings,
@@ -65,7 +66,7 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<{ app:
     acceptance: new AcceptanceService(database),
     executions: new ExecutionService(database, settings),
     feedback: new FeedbackService(database, settings),
-    backup: new BackupService(database, config),
+    backup,
     ai: new AiService(database, settings),
     workplanReview: new WorkPlanReviewService(database, settings),
   }
@@ -126,6 +127,9 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<{ app:
     }
     if (services.backup.isRestoring && !request.url.startsWith('/api/v1/backups')) {
       throw appError('DATABASE_UNAVAILABLE', '正在恢复本地数据库，请稍后重试。')
+    }
+    if (services.settings.isSwitchingDataDirectory && !request.url.startsWith('/api/v1/settings')) {
+      throw appError('DATABASE_UNAVAILABLE', '正在迁移本地数据目录，请稍后重试。')
     }
   })
 
