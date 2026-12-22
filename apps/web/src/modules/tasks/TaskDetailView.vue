@@ -1187,5 +1187,20 @@ onBeforeUnmount(() => {
   .task-header-actions {
     justify-content: flex-start;
   }
+
+  .back-link,
+  .task-header-links a,
+  .feedback-card .text-link,
+  .pending-error .text-link {
+    min-height: 44px;
+  }
+
+  .feedback-card .row.between.align-start {
+    align-items: center;
+  }
+
+  .feedback-card .text-link {
+    padding: 0 0.5rem;
+  }
 }
 </style>
