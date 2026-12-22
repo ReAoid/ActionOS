@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import {
   ArrowLeft,
@@ -20,7 +20,12 @@ import {
 } from 'lucide-vue-next'
 import { PRIORITIES, type TaskStatus } from '@actionos/shared'
 import { api, ApiError, errorMessage, newRequestKey } from '../../shared/api/client'
-import type { ExecutionRecordItem, Feedback, TaskDetail } from '../../shared/api/types'
+import type {
+  ExecutionRecordItem,
+  Feedback,
+  Pagination,
+  TaskDetail,
+} from '../../shared/api/types'
 import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
@@ -37,16 +42,46 @@ import {
   shortResultLabel,
   taskStatusLabel,
 } from '../../shared/utils/format'
+import { routes } from '../../shared/utils/routes'
 import ExecutionConfirmModal from '../records/ExecutionConfirmModal.vue'
 import FeedbackModal from '../records/FeedbackModal.vue'
 import ManualRecordModal from '../records/ManualRecordModal.vue'
 
+const HISTORY_PAGE_SIZE = 20
+
+function createPagination(page = 1): Pagination {
+  return { page, pageSize: HISTORY_PAGE_SIZE, total: 0, totalPages: 1 }
+}
+
 const route = useRoute()
 const app = useAppStore()
 const taskId = computed(() => String(route.params.taskId))
+
+// 任务详情
 const task = ref<TaskDetail | null>(null)
-const loading = ref(true)
-const error = ref('')
+const detailLoading = ref(true)
+const detailError = ref('')
+
+// 执行记录历史（独立分页）
+const records = ref<ExecutionRecordItem[]>([])
+const recordsLoading = ref(false)
+const recordsError = ref('')
+const recordsPage = ref(1)
+const recordsPagination = ref<Pagination>(createPagination())
+
+// 待确认数量（独立请求，使用分页接口的 pagination.total）
+const pendingTotal = ref<number | null>(null)
+const pendingLoading = ref(false)
+const pendingError = ref('')
+
+// 反馈历史（独立分页）
+const feedbacks = ref<Feedback[]>([])
+const feedbackLoading = ref(false)
+const feedbackError = ref('')
+const feedbackPage = ref(1)
+const feedbackPagination = ref<Pagination>(createPagination())
+
+// 页面操作状态
 const busy = ref('')
 const confirmDialog = ref<null | { title: string; message: string; label: string; tone: 'primary' | 'danger'; action: () => Promise<void> | void }>(null)
 const confirmBusy = ref(false)
@@ -60,10 +95,26 @@ const manualOpen = ref(false)
 const feedbackOpen = ref(false)
 const feedbackEditing = ref<Feedback | null>(null)
 
-const pendingRecords = computed(() => task.value?.executionRecords.filter((record) => record.status === 'PENDING') ?? [])
+// 请求竞态与卸载保护
+let disposed = false
+let detailSequence = 0
+let recordsSequence = 0
+let pendingSequence = 0
+let feedbackSequence = 0
+let detailController: AbortController | null = null
+let recordsController: AbortController | null = null
+let pendingController: AbortController | null = null
+let feedbackController: AbortController | null = null
+
+function abortController(controller: AbortController | null) {
+  if (controller) controller.abort()
+}
+
 const isDeleted = computed(() => Boolean(task.value?.deletedAt))
 const isRemoved = computed(() => Boolean(task.value?.removedFromPlanAt))
 const canAct = computed(() => Boolean(task.value && !isDeleted.value && !isRemoved.value))
+const goalDeleted = computed(() => Boolean(task.value?.goal.deletedAt))
+const phaseDeleted = computed(() => Boolean(task.value?.phase?.deletedAt))
 const lifecycle = computed(() => {
   const status = task.value?.status
   return {
@@ -75,12 +126,133 @@ const lifecycle = computed(() => {
     cancel: canAct.value && ['TODO', 'IN_PROGRESS', 'PAUSED'].includes(status ?? ''),
   }
 })
+const canSchedule = computed(
+  () =>
+    Boolean(task.value) &&
+    canAct.value &&
+    task.value?.status !== 'COMPLETED' &&
+    task.value?.status !== 'CANCELLED',
+)
+const scheduleBlockedReason = computed(() => {
+  if (!task.value) return '当前任务状态不允许创建新的日常安排。'
+  if (isDeleted.value) return '已软删除的任务不能创建新的日常安排；恢复后可继续。'
+  if (isRemoved.value) return '已移出当前计划的任务不能创建新的日常安排；请先通过 Working Plan 重新加入。'
+  if (task.value.status === 'COMPLETED') return '已完成的任务不能创建新的日常安排。'
+  if (task.value.status === 'CANCELLED') return '已取消的任务不能创建新的日常安排。'
+  return '当前任务状态不允许创建新的日常安排。'
+})
+const recordsPaginationText = computed(
+  () => `第 ${recordsPagination.value.page} / ${recordsPagination.value.totalPages} 页 · 共 ${recordsPagination.value.total} 项`,
+)
+const feedbackPaginationText = computed(
+  () => `第 ${feedbackPagination.value.page} / ${feedbackPagination.value.totalPages} 页 · 共 ${feedbackPagination.value.total} 项`,
+)
+const recordsBatchLink = computed(() => {
+  const id = task.value?.id
+  if (!id) return routes.records()
+  return `${routes.records()}?${new URLSearchParams({ taskId: id, batch: '1' }).toString()}`
+})
 
-async function load() {
-  loading.value = true
-  error.value = ''
+function requirePagination(pagination: Pagination | undefined): Pagination {
+  if (!pagination) throw new Error('响应缺少分页信息，无法确定历史记录总数。')
+  return pagination
+}
+
+function buildRecordsPath(
+  id: string,
+  params: { page: number; pageSize: number; status?: 'PENDING' },
+): string {
+  const search = new URLSearchParams({
+    page: String(params.page),
+    pageSize: String(params.pageSize),
+    sortBy: 'recordDate',
+    sortOrder: 'desc',
+  })
+  if (params.status) search.set('status', params.status)
+  return `/tasks/${encodeURIComponent(id)}/execution-records?${search.toString()}`
+}
+
+function buildFeedbackPath(id: string, page: number): string {
+  const search = new URLSearchParams({
+    taskId: id,
+    page: String(page),
+    pageSize: String(HISTORY_PAGE_SIZE),
+  })
+  return `/feedback?${search.toString()}`
+}
+
+function resetDetailState() {
+  detailSequence += 1
+  abortController(detailController)
+  detailController = null
+  task.value = null
+  detailLoading.value = false
+  detailError.value = ''
+  scheduleForm.plannedDate = ''
+  scheduleForm.plannedTime = ''
+  scheduleForm.estimatedDuration = ''
+  runtimeForm.priority = 'MEDIUM'
+  runtimeForm.estimatedDuration = ''
+  scheduleKey.value = ''
+  busy.value = ''
+  confirmDialog.value = null
+  confirmBusy.value = false
+  runtimeSaving.value = false
+  confirmRecordOpen.value = false
+  activeRecord.value = null
+  manualOpen.value = false
+  feedbackOpen.value = false
+  feedbackEditing.value = null
+}
+
+function resetRecordsState() {
+  recordsSequence += 1
+  abortController(recordsController)
+  recordsController = null
+  records.value = []
+  recordsLoading.value = false
+  recordsError.value = ''
+  recordsPage.value = 1
+  recordsPagination.value = createPagination()
+  pendingSequence += 1
+  abortController(pendingController)
+  pendingController = null
+  pendingTotal.value = null
+  pendingLoading.value = false
+  pendingError.value = ''
+}
+
+function resetFeedbackState() {
+  feedbackSequence += 1
+  abortController(feedbackController)
+  feedbackController = null
+  feedbacks.value = []
+  feedbackLoading.value = false
+  feedbackError.value = ''
+  feedbackPage.value = 1
+  feedbackPagination.value = createPagination()
+}
+
+function resetForTaskChange() {
+  resetDetailState()
+  resetRecordsState()
+  resetFeedbackState()
+}
+
+async function loadTask() {
+  const requestedTaskId = taskId.value
+  const sequence = ++detailSequence
+  abortController(detailController)
+  const controller = new AbortController()
+  detailController = controller
+  detailLoading.value = true
+  detailError.value = ''
   try {
-    const result = await api.get<TaskDetail>(`/tasks/${taskId.value}`)
+    const result = await api.get<TaskDetail>(
+      `/tasks/${encodeURIComponent(requestedTaskId)}?includeHistory=false`,
+      { signal: controller.signal },
+    )
+    if (disposed || sequence !== detailSequence || requestedTaskId !== taskId.value) return
     task.value = result.data
     scheduleForm.plannedDate = result.data.plannedDate ?? app.today
     scheduleForm.plannedTime = result.data.plannedTime ?? ''
@@ -89,22 +261,155 @@ async function load() {
     runtimeForm.estimatedDuration = result.data.estimatedDuration ?? ''
     scheduleKey.value = ''
   } catch (e) {
-    error.value = errorMessage(e)
+    if (disposed || sequence !== detailSequence || requestedTaskId !== taskId.value) return
+    detailError.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (!disposed && sequence === detailSequence && requestedTaskId === taskId.value) {
+      detailLoading.value = false
+    }
   }
+}
+
+async function loadRecords(page = recordsPage.value) {
+  const requestedTaskId = taskId.value
+  const sequence = ++recordsSequence
+  abortController(recordsController)
+  const controller = new AbortController()
+  recordsController = controller
+  recordsLoading.value = true
+  recordsError.value = ''
+  recordsPage.value = page
+  recordsPagination.value = { ...recordsPagination.value, page }
+  records.value = []
+  try {
+    const result = await api.get<ExecutionRecordItem[]>(
+      buildRecordsPath(requestedTaskId, { page, pageSize: HISTORY_PAGE_SIZE }),
+      { signal: controller.signal },
+    )
+    if (disposed || sequence !== recordsSequence || requestedTaskId !== taskId.value) return
+    const pagination = requirePagination(result.meta.pagination)
+    records.value = result.data
+    recordsPagination.value = pagination
+    recordsPage.value = pagination.page
+  } catch (e) {
+    if (disposed || sequence !== recordsSequence || requestedTaskId !== taskId.value) return
+    recordsError.value = errorMessage(e)
+  } finally {
+    if (!disposed && sequence === recordsSequence && requestedTaskId === taskId.value) {
+      recordsLoading.value = false
+    }
+  }
+}
+
+async function loadPendingCount() {
+  const requestedTaskId = taskId.value
+  const sequence = ++pendingSequence
+  abortController(pendingController)
+  const controller = new AbortController()
+  pendingController = controller
+  pendingLoading.value = true
+  pendingError.value = ''
+  try {
+    const result = await api.get<ExecutionRecordItem[]>(
+      buildRecordsPath(requestedTaskId, { page: 1, pageSize: 1, status: 'PENDING' }),
+      { signal: controller.signal },
+    )
+    if (disposed || sequence !== pendingSequence || requestedTaskId !== taskId.value) return
+    const pagination = requirePagination(result.meta.pagination)
+    pendingTotal.value = pagination.total
+  } catch (e) {
+    if (disposed || sequence !== pendingSequence || requestedTaskId !== taskId.value) return
+    pendingError.value = errorMessage(e)
+    pendingTotal.value = null
+  } finally {
+    if (!disposed && sequence === pendingSequence && requestedTaskId === taskId.value) {
+      pendingLoading.value = false
+    }
+  }
+}
+
+async function loadFeedbacks(page = feedbackPage.value) {
+  const requestedTaskId = taskId.value
+  const sequence = ++feedbackSequence
+  abortController(feedbackController)
+  const controller = new AbortController()
+  feedbackController = controller
+  feedbackLoading.value = true
+  feedbackError.value = ''
+  feedbackPage.value = page
+  feedbackPagination.value = { ...feedbackPagination.value, page }
+  feedbacks.value = []
+  try {
+    const result = await api.get<Feedback[]>(buildFeedbackPath(requestedTaskId, page), {
+      signal: controller.signal,
+    })
+    if (disposed || sequence !== feedbackSequence || requestedTaskId !== taskId.value) return
+    const pagination = requirePagination(result.meta.pagination)
+    feedbacks.value = result.data
+    feedbackPagination.value = pagination
+    feedbackPage.value = pagination.page
+  } catch (e) {
+    if (disposed || sequence !== feedbackSequence || requestedTaskId !== taskId.value) return
+    feedbackError.value = errorMessage(e)
+  } finally {
+    if (!disposed && sequence === feedbackSequence && requestedTaskId === taskId.value) {
+      feedbackLoading.value = false
+    }
+  }
+}
+
+function retryDetail() {
+  void loadTask()
+}
+
+function retryRecords() {
+  void loadRecords(recordsPage.value)
+}
+
+function retryPending() {
+  void loadPendingCount()
+}
+
+function retryFeedbacks() {
+  void loadFeedbacks(feedbackPage.value)
+}
+
+function goRecordsPage(page: number) {
+  if (page < 1 || page > recordsPagination.value.totalPages) return
+  if (page === recordsPage.value) return
+  void loadRecords(page)
+}
+
+function goFeedbackPage(page: number) {
+  if (page < 1 || page > feedbackPagination.value.totalPages) return
+  if (page === feedbackPage.value) return
+  void loadFeedbacks(page)
+}
+
+function refreshExecutionRegion() {
+  void loadRecords(recordsPage.value)
+  void loadPendingCount()
+}
+
+function handleRecordConfirmed() {
+  refreshExecutionRegion()
+}
+
+function handleFeedbackSaved() {
+  feedbackPage.value = 1
+  void loadFeedbacks(1)
 }
 
 async function saveRuntime() {
   if (!task.value || runtimeSaving.value) return
   runtimeSaving.value = true
   try {
-    await api.patch(`/tasks/${taskId.value}/runtime`, {
+    await api.patch(`/tasks/${encodeURIComponent(taskId.value)}/runtime`, {
       priority: runtimeForm.priority,
       estimatedDuration: runtimeForm.estimatedDuration === '' ? null : Number(runtimeForm.estimatedDuration),
     })
     app.notify('任务日常运行时属性已更新；没有产生新的正式计划版本。', 'success')
-    await load()
+    await loadTask()
   } catch (e) {
     app.notify(errorMessage(e), 'error')
   } finally {
@@ -113,7 +418,7 @@ async function saveRuntime() {
 }
 
 async function submitSchedule() {
-  if (!task.value || busy.value) return
+  if (!task.value || busy.value || !canSchedule.value) return
   if (!scheduleForm.plannedDate) {
     app.notify('请选择要安排的日期。', 'error')
     return
@@ -121,8 +426,8 @@ async function submitSchedule() {
   if (!scheduleKey.value) scheduleKey.value = newRequestKey('schedule')
   busy.value = 'schedule'
   try {
-    const response = await api.put<any>(
-      `/tasks/${taskId.value}/schedule`,
+    const response = await api.put<{ replayed: boolean }>(
+      `/tasks/${encodeURIComponent(taskId.value)}/schedule`,
       {
         plannedDate: scheduleForm.plannedDate,
         plannedTime: scheduleForm.plannedTime || null,
@@ -131,7 +436,7 @@ async function submitSchedule() {
       { headers: { 'Idempotency-Key': scheduleKey.value } },
     )
     app.notify(response.data.replayed ? '相同安排请求已处理过，本次返回原有记录，没有重复创建。' : '已创建一条新的 PENDING 执行记录；旧记录保持不变。', 'success')
-    await load()
+    await Promise.all([loadTask(), loadRecords(recordsPage.value), loadPendingCount()])
   } catch (e) {
     app.notify(errorMessage(e), 'error')
     if (e instanceof ApiError && e.code === 'IDEMPOTENCY_KEY_CONFLICT') scheduleKey.value = ''
@@ -144,10 +449,10 @@ async function directAction(action: 'START' | 'PAUSE' | 'RESUME' | 'RESET') {
   if (!task.value || busy.value) return
   busy.value = action
   try {
-    await api.post(`/tasks/${taskId.value}/actions`, { action })
+    await api.post(`/tasks/${encodeURIComponent(taskId.value)}/actions`, { action })
     const copy = { START: '任务已开始执行。', PAUSE: '任务已暂停。', RESUME: '任务已恢复为进行中。', RESET: '任务已明确重置为待开始。' }[action]
     app.notify(copy, 'success')
-    await load()
+    await loadTask()
   } catch (e) {
     app.notify(errorMessage(e), 'error')
   } finally {
@@ -163,9 +468,9 @@ function askComplete() {
     label: '确认任务完成',
     tone: 'primary',
     action: async () => {
-      await api.post(`/tasks/${taskId.value}/actions`, { action: 'COMPLETE' })
+      await api.post(`/tasks/${encodeURIComponent(taskId.value)}/actions`, { action: 'COMPLETE' })
       app.notify('任务已完成。阶段需要独立验收；单次执行 100% 不会自动完成 Task。', 'success')
-      await load()
+      await loadTask()
     },
   }
 }
@@ -178,9 +483,9 @@ function askCancel() {
     label: '确认取消任务',
     tone: 'danger',
     action: async () => {
-      await api.post(`/tasks/${taskId.value}/actions`, { action: 'CANCEL' })
+      await api.post(`/tasks/${encodeURIComponent(taskId.value)}/actions`, { action: 'CANCEL' })
       app.notify('任务已取消。历史执行记录与反馈保持不变。', 'success')
-      await load()
+      await loadTask()
     },
   }
 }
@@ -193,9 +498,9 @@ function askDelete() {
     label: '软删除任务',
     tone: 'danger',
     action: async () => {
-      await api.delete(`/tasks/${taskId.value}`)
+      await api.delete(`/tasks/${encodeURIComponent(taskId.value)}`)
       app.notify('任务已软删除，可恢复；历史执行事实、反馈与任务快照保持不变。', 'success')
-      await load()
+      await loadTask()
     },
   }
 }
@@ -204,9 +509,9 @@ async function restoreTask() {
   if (busy.value) return
   busy.value = 'restore'
   try {
-    await api.post(`/tasks/${taskId.value}/restore`, {})
+    await api.post(`/tasks/${encodeURIComponent(taskId.value)}/restore`, {})
     app.notify('任务已恢复；不会自动修改它的计划归属或生命周期状态。', 'success')
-    await load()
+    await loadTask()
   } catch (e) {
     app.notify(errorMessage(e), 'error')
   } finally {
@@ -241,17 +546,48 @@ function actionLabel(status: TaskStatus): string {
   return taskStatusLabel(status)
 }
 
-watch(taskId, () => void load())
-onMounted(() => void load())
+watch(
+  taskId,
+  (next, previous) => {
+    if (next === previous) return
+    resetForTaskChange()
+    void loadTask()
+    void loadRecords(1)
+    void loadPendingCount()
+    void loadFeedbacks(1)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  disposed = true
+  detailSequence += 1
+  recordsSequence += 1
+  pendingSequence += 1
+  feedbackSequence += 1
+  abortController(detailController)
+  abortController(recordsController)
+  abortController(pendingController)
+  abortController(feedbackController)
+  detailController = null
+  recordsController = null
+  pendingController = null
+  feedbackController = null
+})
 </script>
 
 <template>
   <div class="page task-detail-page">
-    <RouterLink to="/tasks" class="back-link"><ArrowLeft :size="16" aria-hidden="true" />返回任务列表</RouterLink>
+    <RouterLink :to="routes.tasks()" class="back-link"><ArrowLeft :size="16" aria-hidden="true" />返回任务列表</RouterLink>
 
-    <ErrorBlock v-if="error" :message="error" @retry="load" />
-    <section v-else-if="loading && !task" class="card card-pad"><LoadingBlock :rows="5" label="正在读取任务详情" /></section>
+    <ErrorBlock v-if="detailError && !task" :message="detailError" title="任务详情加载失败" @retry="retryDetail" />
+    <section v-else-if="detailLoading && !task" class="card card-pad"><LoadingBlock :rows="5" label="正在读取任务详情" /></section>
     <template v-else-if="task">
+      <div v-if="detailError" class="alert alert-danger detail-error" role="alert">
+        <span>任务详情刷新失败：{{ detailError }}</span>
+        <button type="button" class="btn btn-sm btn-secondary" @click="retryDetail">重新加载任务详情</button>
+      </div>
+
       <header class="task-header">
         <div class="task-header-main">
           <div class="badge-row">
@@ -263,14 +599,19 @@ onMounted(() => void load())
           <p class="eyebrow" style="margin-top: 0.8rem">Task / 任务详情</p>
           <h1 class="page-title">{{ task.title }}</h1>
           <div class="task-header-links">
-            <RouterLink :to="`/goals/${task.goalId}`"><Target :size="15" aria-hidden="true" />{{ task.goal.title }}</RouterLink>
-            <RouterLink v-if="task.phase" :to="`/goals/${task.goalId}/phases/${task.phase.id}`"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}</RouterLink>
+            <RouterLink v-if="!goalDeleted" :to="routes.goalDetail(task.goalId)"><Target :size="15" aria-hidden="true" />{{ task.goal.title }}</RouterLink>
+            <span v-else class="deleted-link"><Target :size="15" aria-hidden="true" />{{ task.goal.title }}<span class="badge badge-danger">目标已删除</span></span>
+            <template v-if="task.phase">
+              <RouterLink v-if="!phaseDeleted" :to="routes.phaseDetail(task.goalId, task.phase.id)"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}</RouterLink>
+              <span v-else class="deleted-link"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}<span class="badge badge-danger">阶段已删除</span></span>
+            </template>
             <span v-else>无阶段任务</span>
             <span class="mono tiny">ID {{ task.id }}</span>
           </div>
         </div>
         <div class="task-header-actions">
-          <RouterLink :to="`/goals/${task.goalId}/plan`" class="btn btn-secondary"><FilePenLine :size="16" aria-hidden="true" />在 Working Plan 中修改定义</RouterLink>
+          <RouterLink v-if="!goalDeleted" :to="routes.goalPlan(task.goalId)" class="btn btn-secondary"><FilePenLine :size="16" aria-hidden="true" />在 Working Plan 中修改定义</RouterLink>
+          <span v-else class="help">所属目标已软删除，无法进入 Working Plan 修改定义。</span>
           <button v-if="task.deletedAt" type="button" class="btn btn-primary" :disabled="Boolean(busy)" @click="restoreTask"><LoaderCircle v-if="busy === 'restore'" :size="16" class="spin" aria-hidden="true" /><RotateCcw v-else :size="16" aria-hidden="true" />恢复任务</button>
           <button v-else type="button" class="btn btn-ghost danger-text" @click="askDelete"><Trash2 :size="16" aria-hidden="true" />软删除任务</button>
         </div>
@@ -305,8 +646,25 @@ onMounted(() => void load())
               <div><h2 class="section-title">所属关系</h2><p class="section-kicker">Task 必须属于 Goal；如果关联 Phase，必须属于同一个 Goal。</p></div>
             </div>
             <dl class="relationship-list">
-              <div><dt>目标</dt><dd><RouterLink :to="`/goals/${task.goalId}`">{{ task.goal.title }}</RouterLink> <StatusBadge :status="task.goal.status" :label="goalStatusLabel(task.goal.status)" /></dd></div>
-              <div><dt>阶段</dt><dd><template v-if="task.phase"><RouterLink :to="`/goals/${task.goalId}/phases/${task.phase.id}`">{{ task.phase.name }}</RouterLink> <StatusBadge :status="task.phase.status" :label="phaseStatusLabel(task.phase.status)" /></template><template v-else>无阶段</template></dd></div>
+              <div>
+                <dt>目标</dt>
+                <dd>
+                  <template v-if="!goalDeleted"><RouterLink :to="routes.goalDetail(task.goalId)">{{ task.goal.title }}</RouterLink></template>
+                  <template v-else><span>{{ task.goal.title }}</span> <span class="badge badge-danger">目标已删除</span></template>
+                  <StatusBadge :status="task.goal.status" :label="goalStatusLabel(task.goal.status)" />
+                </dd>
+              </div>
+              <div>
+                <dt>阶段</dt>
+                <dd>
+                  <template v-if="task.phase">
+                    <template v-if="!phaseDeleted"><RouterLink :to="routes.phaseDetail(task.goalId, task.phase.id)">{{ task.phase.name }}</RouterLink></template>
+                    <template v-else><span>{{ task.phase.name }}</span> <span class="badge badge-danger">阶段已删除</span></template>
+                    <StatusBadge :status="task.phase.status" :label="phaseStatusLabel(task.phase.status)" />
+                  </template>
+                  <template v-else>无阶段</template>
+                </dd>
+              </div>
               <div><dt>当前计划归属</dt><dd>{{ task.removedFromPlanAt ? `已于 ${formatDateTime(task.removedFromPlanAt)} 移出` : '属于当前正式计划' }}</dd></div>
               <div><dt>软删除</dt><dd>{{ task.deletedAt ? `已于 ${formatDateTime(task.deletedAt)} 软删除` : '未删除' }}</dd></div>
               <div><dt>任务 ID</dt><dd class="mono small">{{ task.id }}</dd></div>
@@ -314,12 +672,12 @@ onMounted(() => void load())
             <div class="dependency-block">
               <h3>前置依赖</h3>
               <ul v-if="task.dependencies.length" class="dependency-list">
-                <li v-for="dependency in task.dependencies" :key="dependency.id"><RouterLink :to="`/tasks/${dependency.id}`">{{ dependency.title }}</RouterLink><StatusBadge v-if="dependency.status" :status="dependency.status" :label="taskStatusLabel(dependency.status)" /><span v-if="dependency.removedFromPlanAt" class="badge badge-neutral">已移出计划</span></li>
+                <li v-for="dependency in task.dependencies" :key="dependency.id"><RouterLink :to="routes.taskDetail(dependency.id)">{{ dependency.title }}</RouterLink><StatusBadge v-if="dependency.status" :status="dependency.status" :label="taskStatusLabel(dependency.status)" /><span v-if="dependency.removedFromPlanAt" class="badge badge-neutral">已移出计划</span></li>
               </ul>
               <p v-else class="help">没有前置任务依赖。</p>
               <template v-if="task.dependents.length">
                 <h3 style="margin-top: 0.7rem">依赖当前任务的下游</h3>
-                <ul class="dependency-list"><li v-for="dependent in task.dependents" :key="dependent.id"><RouterLink :to="`/tasks/${dependent.id}`">{{ dependent.title }}</RouterLink><StatusBadge v-if="dependent.status" :status="dependent.status" :label="taskStatusLabel(dependent.status)" /></li></ul>
+                <ul class="dependency-list"><li v-for="dependent in task.dependents" :key="dependent.id"><RouterLink :to="routes.taskDetail(dependent.id)">{{ dependent.title }}</RouterLink><StatusBadge v-if="dependent.status" :status="dependent.status" :label="taskStatusLabel(dependent.status)" /></li></ul>
               </template>
             </div>
           </section>
@@ -329,35 +687,51 @@ onMounted(() => void load())
               <div><h2 class="section-title">执行历史</h2><p class="section-kicker">执行事实独立保存；每条 PENDING 都必须由你确认，不能静默改期或覆盖。</p></div>
               <button type="button" class="btn btn-secondary btn-sm" :disabled="isDeleted" @click="manualOpen = true"><Plus :size="15" aria-hidden="true" />手动补录历史执行</button>
             </div>
-            <div v-if="pendingRecords.length" class="notice-bar" style="margin-bottom: 0.8rem">
-              <span>有 {{ pendingRecords.length }} 条 PENDING 记录尚未确认。创建新安排会保留旧记录，不会修改它们的原计划日期。</span>
-              <RouterLink :to="`/records?taskId=${task.id}&batch=1`" class="btn btn-sm btn-secondary">同任务跨日期批量确认</RouterLink>
+
+            <p v-if="pendingError" class="pending-error small" role="alert">
+              待确认数量加载失败：{{ pendingError }}
+              <button type="button" class="text-link tiny" @click="retryPending">重试待确认数量</button>
+            </p>
+            <p v-else-if="pendingLoading && pendingTotal === null" class="help">正在统计待确认数量…</p>
+            <div v-else-if="pendingTotal !== null && pendingTotal > 0" class="notice-bar" style="margin-bottom: 0.8rem" data-testid="pending-notice">
+              <span>有 {{ pendingTotal }} 条 PENDING 记录尚未确认。创建新安排会保留旧记录，不会修改它们的原计划日期。</span>
+              <RouterLink :to="recordsBatchLink" class="btn btn-sm btn-secondary">同任务跨日期批量确认</RouterLink>
             </div>
-            <ul v-if="task.executionRecords.length" class="list-reset stack">
-              <li v-for="record in task.executionRecords" :key="record.id" class="execution-row">
-                <div class="grow">
-                  <div class="row" style="flex-wrap: wrap">
-                    <RouterLink :to="`/records/${record.id}`" class="execution-title">{{ formatDate(record.recordDate) }} · {{ shortResultLabel(record.result) }}</RouterLink>
-                    <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
-                    <span v-if="record.source === 'MANUAL'" class="badge badge-info">手动补录</span>
+
+            <ErrorBlock v-if="recordsError" :message="recordsError" title="执行记录加载失败" @retry="retryRecords" />
+            <LoadingBlock v-else-if="recordsLoading" :rows="3" label="正在加载执行记录" />
+            <template v-else>
+              <ul v-if="records.length" class="list-reset stack">
+                <li v-for="record in records" :key="record.id" class="execution-row">
+                  <div class="grow">
+                    <div class="row" style="flex-wrap: wrap">
+                      <RouterLink :to="routes.recordDetail(record.id)" class="execution-title">{{ formatDate(record.recordDate) }} · {{ shortResultLabel(record.result) }}</RouterLink>
+                      <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
+                      <span v-if="record.source === 'MANUAL'" class="badge badge-info">手动补录</span>
+                    </div>
+                    <div class="meta-line">
+                      <span>原计划 {{ record.plannedDate ? formatDate(record.plannedDate) : '不适用（手动补录）' }}</span>
+                      <span>实际 {{ record.actualDate ? formatDate(record.actualDate) : '—' }}</span>
+                      <span>创建于 {{ formatDateTime(record.createdAt) }}</span>
+                    </div>
+                    <p v-if="record.actualContent" class="small muted" style="margin: 0.4rem 0 0">{{ record.actualContent }}</p>
+                    <p v-if="record.result === 0 && record.blocker" class="small" style="margin: 0.35rem 0 0"><strong>Blocker：</strong>{{ record.blocker }}</p>
                   </div>
-                  <div class="meta-line">
-                    <span>原计划 {{ record.plannedDate ? formatDate(record.plannedDate) : '不适用（手动补录）' }}</span>
-                    <span>实际 {{ record.actualDate ? formatDate(record.actualDate) : '—' }}</span>
-                    <span>创建于 {{ formatDateTime(record.createdAt) }}</span>
+                  <div class="cluster">
+                    <button v-if="record.status === 'PENDING'" type="button" class="btn btn-primary btn-sm" @click="openConfirmRecord(record)"><Check :size="15" aria-hidden="true" />填写结果</button>
+                    <RouterLink :to="routes.recordDetail(record.id)" class="btn btn-ghost btn-sm">查看详情<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
                   </div>
-                  <p v-if="record.actualContent" class="small muted" style="margin: 0.4rem 0 0">{{ record.actualContent }}</p>
-                  <p v-if="record.result === 0 && record.blocker" class="small" style="margin: 0.35rem 0 0"><strong>Blocker：</strong>{{ record.blocker }}</p>
-                </div>
-                <div class="cluster">
-                  <button v-if="record.status === 'PENDING'" type="button" class="btn btn-primary btn-sm" @click="openConfirmRecord(record)"><Check :size="15" aria-hidden="true" />填写结果</button>
-                  <RouterLink :to="`/records/${record.id}`" class="btn btn-ghost btn-sm">查看详情<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
-                </div>
-              </li>
-            </ul>
-            <EmptyState v-else title="还没有执行记录" description="在右侧安排一个日期后，系统会自动为这次安排生成独立的 PENDING ExecutionRecord。">
-              <span class="tiny muted">还没有安排时，不会因为日期过去而自动生成任何事实。</span>
-            </EmptyState>
+                </li>
+              </ul>
+              <EmptyState v-else title="还没有执行记录" description="在右侧安排一个日期后，系统会自动为这次安排生成独立的 PENDING ExecutionRecord。">
+                <span class="tiny muted">还没有安排时，不会因为日期过去而自动生成任何事实。</span>
+              </EmptyState>
+            </template>
+            <nav v-if="!recordsError && recordsPagination.total > 0" class="pagination" aria-label="执行记录分页">
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="recordsPagination.page <= 1" @click="goRecordsPage(recordsPagination.page - 1)">上一页</button>
+              <span class="pagination-info" aria-live="polite">{{ recordsPaginationText }}</span>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="recordsPagination.page >= recordsPagination.totalPages" @click="goRecordsPage(recordsPagination.page + 1)">下一页</button>
+            </nav>
           </section>
 
           <section class="card card-pad">
@@ -365,18 +739,31 @@ onMounted(() => void load())
               <div><h2 class="section-title">相关反馈</h2><p class="section-kicker">反馈与执行记录分开保存，可在记录详情中关联具体执行事实。</p></div>
               <button type="button" class="btn btn-secondary btn-sm" @click="openFeedback(null)"><Plus :size="15" aria-hidden="true" />添加反馈</button>
             </div>
-            <ul v-if="task.feedbacks.length" class="list-reset stack">
-              <li v-for="feedback in task.feedbacks" :key="feedback.id" class="feedback-card">
-                <div class="row between align-start">
-                  <strong class="small">观察时间 {{ formatDateTime(feedback.observedAt) }}</strong>
-                  <button type="button" class="text-link tiny" @click="openFeedback(feedback)">编辑反馈</button>
-                </div>
-                <p v-if="feedback.actualResult" class="small" style="margin: 0.4rem 0 0"><strong>实际结果：</strong>{{ feedback.actualResult }}</p>
-                <p v-if="feedback.problem" class="small" style="margin: 0.25rem 0 0"><strong>问题：</strong>{{ feedback.problem }}</p>
-                <p v-if="feedback.nextAction" class="small muted" style="margin: 0.25rem 0 0"><strong>下一步：</strong>{{ feedback.nextAction }}</p>
-              </li>
-            </ul>
-            <p v-else class="help">还没有关联反馈。你可以在一次执行后单独记录复盘，不必立即调整正式计划。</p>
+            <ErrorBlock v-if="feedbackError" :message="feedbackError" title="反馈加载失败" @retry="retryFeedbacks" />
+            <LoadingBlock v-else-if="feedbackLoading" :rows="2" label="正在加载反馈" />
+            <template v-else>
+              <ul v-if="feedbacks.length" class="list-reset stack">
+                <li v-for="feedback in feedbacks" :key="feedback.id" class="feedback-card">
+                  <div class="row between align-start">
+                    <strong class="small">观察时间 {{ formatDateTime(feedback.observedAt) }}</strong>
+                    <button type="button" class="text-link tiny" @click="openFeedback(feedback)">编辑反馈</button>
+                  </div>
+                  <p v-if="feedback.actualResult" class="small" style="margin: 0.4rem 0 0"><strong>实际结果：</strong>{{ feedback.actualResult }}</p>
+                  <p v-if="feedback.problem" class="small" style="margin: 0.25rem 0 0"><strong>问题：</strong>{{ feedback.problem }}</p>
+                  <p v-if="feedback.nextAction" class="small muted" style="margin: 0.25rem 0 0"><strong>下一步：</strong>{{ feedback.nextAction }}</p>
+                  <p v-if="feedback.executionRecordId" class="small feedback-record-link" style="margin: 0.35rem 0 0">
+                    <strong>关联执行记录：</strong>
+                    <RouterLink :to="routes.recordDetail(feedback.executionRecordId)" class="mono small">{{ feedback.executionRecordId }}</RouterLink>
+                  </p>
+                </li>
+              </ul>
+              <p v-else class="help">还没有关联反馈。你可以在一次执行后单独记录复盘，不必立即调整正式计划。</p>
+            </template>
+            <nav v-if="!feedbackError && feedbackPagination.total > 0" class="pagination" aria-label="反馈分页">
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="feedbackPagination.page <= 1" @click="goFeedbackPage(feedbackPagination.page - 1)">上一页</button>
+              <span class="pagination-info" aria-live="polite">{{ feedbackPaginationText }}</span>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="feedbackPagination.page >= feedbackPagination.totalPages" @click="goFeedbackPage(feedbackPagination.page + 1)">下一页</button>
+            </nav>
           </section>
         </div>
 
@@ -441,11 +828,11 @@ onMounted(() => void load())
                   <input id="schedule-duration" v-model="scheduleForm.estimatedDuration" class="input" type="number" min="1" max="1440" placeholder="选填" @input="scheduleKey = ''" />
                 </div>
               </div>
-              <button type="submit" class="btn btn-primary btn-lg" :disabled="busy === 'schedule' || !canAct">
+              <button type="submit" class="btn btn-primary btn-lg" :disabled="busy === 'schedule' || !canSchedule">
                 <LoaderCircle v-if="busy === 'schedule'" :size="17" class="spin" aria-hidden="true" /><CalendarClock v-else :size="17" aria-hidden="true" />创建新的日常安排
               </button>
               <p class="help">不会直接修改旧的 PENDING 日期。若旧记录尚未确认，你可以先到行动记录中确认它；未执行则选择「未执行」，再创建新的安排。</p>
-              <p v-if="!canAct" class="help danger-text">当前任务状态不允许创建新的日常安排。</p>
+              <p v-if="!canSchedule" class="help danger-text">{{ scheduleBlockedReason }}</p>
             </form>
           </section>
         </aside>
@@ -456,8 +843,8 @@ onMounted(() => void load())
       :open="confirmRecordOpen"
       :record="activeRecord"
       @close="confirmRecordOpen = false"
-      @confirmed="load"
-      @conflict="load"
+      @confirmed="handleRecordConfirmed"
+      @conflict="handleRecordConfirmed"
     />
     <ManualRecordModal
       v-if="task"
@@ -465,7 +852,7 @@ onMounted(() => void load())
       :task-id="task.id"
       :task-title="task.title"
       @close="manualOpen = false"
-      @created="load"
+      @created="refreshExecutionRegion"
     />
     <FeedbackModal
       v-if="task"
@@ -474,7 +861,7 @@ onMounted(() => void load())
       :task-id="task.id"
       :feedback="feedbackEditing"
       @close="feedbackOpen = false"
-      @saved="load"
+      @saved="handleFeedbackSaved"
     />
     <ConfirmDialog
       :open="Boolean(confirmDialog)"
@@ -498,6 +885,14 @@ onMounted(() => void load())
   font-size: 0.85rem;
   font-weight: 650;
   color: var(--color-muted-foreground);
+}
+
+.detail-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
 }
 
 .task-header {
@@ -530,11 +925,16 @@ onMounted(() => void load())
   gap: 0.3rem;
 }
 
+.deleted-link {
+  flex-wrap: wrap;
+}
+
 .task-header-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
   justify-content: flex-end;
+  align-items: center;
 }
 
 .task-detail-grid {
@@ -674,6 +1074,28 @@ onMounted(() => void load())
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-soft);
+}
+
+.feedback-record-link {
+  overflow-wrap: anywhere;
+}
+
+.pending-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 0.8rem;
+  color: var(--color-danger, #b42318);
+}
+
+.pagination {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pagination-info {
+  text-align: center;
 }
 
 .lifecycle-current {

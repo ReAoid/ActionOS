@@ -128,7 +128,13 @@ export interface TaskDetail extends Task {
   phase: Phase | null
   dependencies: Array<{ id: string; title: string; status: TaskStatus | null; removedFromPlanAt: string | null }>
   dependents: Array<{ id: string; title: string; status: TaskStatus | null }>
-  executionRecords: ExecutionRecordItem[]
+  /**
+   * 任务详情接口返回基础 ExecutionRecord DTO。
+   * 当请求带 includeHistory=false 时，该数组固定为空数组，仅用于保持响应结构兼容，
+   * 不代表该任务没有历史执行记录；TaskDetail 页面通过独立分页接口加载历史。
+   */
+  executionRecords: ExecutionRecord[]
+  /** 同上：includeHistory=false 时为空数组，不代表没有反馈历史。 */
   feedbacks: Feedback[]
 }
 

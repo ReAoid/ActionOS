@@ -2,20 +2,15 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { CheckCircle2, Info, LoaderCircle } from 'lucide-vue-next'
 import { api, ApiError, errorMessage } from '../../shared/api/client'
-import type { ExecutionRecord, ExecutionRecordItem } from '../../shared/api/types'
+import type { ExecutionRecordItem } from '../../shared/api/types'
 import BaseModal from '../../shared/components/BaseModal.vue'
 import { useAppStore } from '../../stores/app'
 import { formatDate, resultLabel } from '../../shared/utils/format'
 
-type ConfirmableRecord = ExecutionRecordItem | (ExecutionRecord & {
-  taskTitle?: string
-  taskExecution30?: string
-  taskExecution60?: string
-  taskExecution100?: string
-})
-
-const props = defineProps<{ open: boolean; record: ConfirmableRecord | null }>()
-const emit = defineEmits<{ close: []; confirmed: [record: any]; conflict: [] }>()
+// 执行确认弹窗只接收执行记录分页/详情接口返回的联表 DTO（ExecutionRecordItem）。
+// 任务标题和执行标准优先取当前任务字段，任务信息缺失时回退到记录内保存的 taskSnapshot。
+const props = defineProps<{ open: boolean; record: ExecutionRecordItem | null }>()
+const emit = defineEmits<{ close: []; confirmed: [record: ExecutionRecordItem]; conflict: [] }>()
 const app = useAppStore()
 const saving = ref(false)
 const formError = ref('')
@@ -40,15 +35,34 @@ const hasFeedbackContent = computed(() =>
 )
 
 const taskTitle = computed(() => {
-  const record = props.record as any
-  return record?.taskTitle ?? record?.task?.title ?? record?.taskSnapshot?.title ?? ''
+  const record = props.record
+  if (!record) return ''
+  return record.taskTitle || record.taskSnapshot?.title || ''
 })
 const standard = (tier: '30' | '60' | '100'): string => {
-  const record = props.record as any
-  return record?.[`taskExecution${tier}`] ?? record?.task?.[`execution${tier}`] ?? record?.taskSnapshot?.[`execution${tier}`] ?? ''
+  const record = props.record
+  if (!record) return ''
+  const taskStandard =
+    tier === '30'
+      ? record.taskExecution30
+      : tier === '60'
+        ? record.taskExecution60
+        : record.taskExecution100
+  const snapshotStandard =
+    tier === '30'
+      ? record.taskSnapshot?.execution30
+      : tier === '60'
+        ? record.taskSnapshot?.execution60
+        : record.taskSnapshot?.execution100
+  return taskStandard || snapshotStandard || ''
 }
 const isActual = computed(() => ['30', '60', '100', '0'].includes(form.result))
 const isZero = computed(() => form.result === '0')
+const selectedResult = computed(() => {
+  if (!form.result) return null
+  if (form.result === 'NOT_EXECUTED') return 'NOT_EXECUTED' as const
+  return Number(form.result) as 0 | 30 | 60 | 100
+})
 
 const options = computed(() => [
   { value: '30', title: '30% · 最小有效执行', hint: standard('30') },
@@ -121,7 +135,7 @@ async function submit() {
       blocker: isZero.value ? form.blocker.trim() : null,
       note: form.note.trim() || null,
     }
-    const result = await api.post<any>(`/execution-records/${props.record.id}/confirm`, payload)
+    const result = await api.post<ExecutionRecordItem>(`/execution-records/${props.record.id}/confirm`, payload)
     let feedbackError = ''
     if (hasFeedbackContent.value) {
       try {
@@ -325,7 +339,7 @@ async function submit() {
       </section>
 
       <div v-if="form.result" class="confirm-summary card-soft small">
-        <strong>即将确认：</strong>{{ form.result === 'NOT_EXECUTED' ? '未执行' : resultLabel(Number(form.result) as any) }}
+        <strong>即将确认：</strong>{{ form.result === 'NOT_EXECUTED' ? '未执行' : resultLabel(selectedResult) }}
         <span v-if="isActual"> · 实际日期 {{ formatDate(form.actualDate) }}</span>
         <span v-if="hasFeedbackContent"> · 同时保存关联反馈</span>
         <span class="muted"> · 确认后不能通过普通编辑修改执行事实。</span>

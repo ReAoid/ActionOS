@@ -30,6 +30,7 @@ import {
   scheduleQuerySchema,
   settingsPatchSchema,
   taskActionSchema,
+  taskDetailQuerySchema,
   taskRuntimePatchSchema,
   tasksQuerySchema,
   timeZoneUpdateSchema,
@@ -284,7 +285,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return sendSuccess(reply, result.items, { meta: { pagination: result.pagination } })
   })
   app.get(`${p}/tasks/:taskId`, async (request, reply) => {
-    return sendSuccess(reply, services.tasks.getTask(param(request, 'taskId')))
+    const query = parseWith(taskDetailQuerySchema, request.query ?? {})
+    return sendSuccess(
+      reply,
+      services.tasks.getTask(param(request, 'taskId'), { includeHistory: query.includeHistory }),
+    )
   })
   app.patch(`${p}/tasks/:taskId/runtime`, async (request, reply) => {
     const input = parseWith(taskRuntimePatchSchema, request.body)

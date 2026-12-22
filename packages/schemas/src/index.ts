@@ -303,6 +303,12 @@ const booleanString = z.preprocess((v) => {
   return v
 }, z.boolean())
 
+export const taskDetailQuerySchema = z
+  .object({
+    includeHistory: booleanString.optional().default(true),
+  })
+  .strict()
+
 export const paginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(20),

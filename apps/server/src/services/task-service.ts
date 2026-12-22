@@ -61,7 +61,7 @@ export class TaskService {
     }
   }
 
-  getTask(taskId: string) {
+  getTask(taskId: string, options: { includeHistory?: boolean } = {}) {
     const repos = this.repos()
     const task = this.getTaskRow(repos, taskId, true)
     const goal = repos.goals.findById(task.goalId)
@@ -70,8 +70,11 @@ export class TaskService {
     const deps = repos.tasks.listDependenciesByTask(taskId)
     const dependents = repos.tasks.listDependentsByTask(taskId)
     const allTasks = new Map(repos.tasks.findAll().map((row) => [row.id, row]))
-    const records = repos.executions.listByTask(taskId)
-    const feedbackRows = repos.feedbacks.listByTask(taskId)
+    const includeHistory = options.includeHistory !== false
+    // When history is excluded, skip both full-history queries entirely instead of
+    // loading and discarding them; empty arrays keep the DTO shape compatible.
+    const records = includeHistory ? repos.executions.listByTask(taskId) : []
+    const feedbackRows = includeHistory ? repos.feedbacks.listByTask(taskId) : []
     return {
       ...taskDto(task),
       goal: goalDto(goal),
