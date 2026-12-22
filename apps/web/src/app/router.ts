@@ -9,7 +9,8 @@ export const router = createRouter({
       path: '/',
       component: AppLayout,
       children: [
-        { path: '', redirect: '/today' },
+        { path: '', redirect: '/overview' },
+        { path: 'overview', name: 'overview', component: () => import('../modules/overview/OverviewView.vue'), meta: { title: '总览' } },
         { path: 'today', name: 'today', component: () => import('../modules/today/TodayView.vue'), meta: { title: '今日' } },
         { path: 'goals', name: 'goals', component: () => import('../modules/goals/GoalsView.vue'), meta: { title: '目标' } },
         { path: 'goals/:goalId', name: 'goal-detail', component: () => import('../modules/goals/GoalDetailView.vue'), meta: { title: '目标详情' } },

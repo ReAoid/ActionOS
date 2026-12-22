@@ -9,6 +9,7 @@ import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import GoalCard from './components/GoalCard.vue'
 import GoalCreateDrawer from './components/GoalCreateDrawer.vue'
 import { goalStatusLabel, priorityLabel } from '../../shared/utils/format'
@@ -152,16 +153,18 @@ watch(
 
 <template>
   <div class="page goals-page">
-    <header class="page-header goals-header">
-      <div class="page-heading">
-        <p class="eyebrow">GOALS / 目标管理</p>
-        <h1 class="page-title">我的目标</h1>
-        <p class="page-subtitle">管理你想实现的结果，查看目标状态与推进情况。</p>
-      </div>
-      <button type="button" class="btn btn-accent btn-lg" @click="openCreate">
-        <Plus :size="18" aria-hidden="true" />新建目标
-      </button>
-    </header>
+    <PageHeader
+      class="goals-header"
+      eyebrow="GOALS / 目标管理"
+      title="我的目标"
+      description="管理你想实现的结果，查看目标状态与推进情况。"
+    >
+      <template #actions>
+        <button type="button" class="btn btn-accent btn-lg" @click="openCreate">
+          <Plus :size="18" aria-hidden="true" />新建目标
+        </button>
+      </template>
+    </PageHeader>
 
     <section class="goal-tools" aria-label="目标查找与筛选">
       <div class="tools-heading">

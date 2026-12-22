@@ -20,6 +20,7 @@ import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import { useAppStore } from '../../stores/app'
 import { formatBytes, formatDateTime } from '../../shared/utils/format'
 
@@ -278,14 +279,15 @@ onMounted(() => void load())
 
 <template>
   <div class="page settings-page">
-    <header class="page-header">
-      <div class="page-heading">
-        <p class="eyebrow">Settings / 本地设置</p>
-        <h1 class="page-title">你的数据，只保存在这台设备。</h1>
-        <p class="page-subtitle">Action OS 采用本地优先架构：业务数据保存在本机 SQLite 中，核心功能不依赖账号、云端同步或 AI 服务。业务时区、备份与恢复都在这里管理。</p>
-      </div>
-      <span class="local-pill"><ShieldCheck :size="17" aria-hidden="true" />仅本机回环访问</span>
-    </header>
+    <PageHeader
+      eyebrow="Settings / 本地设置"
+      title="你的数据，只保存在这台设备。"
+      description="Action OS 采用本地优先架构：业务数据保存在本机 SQLite 中，核心功能不依赖账号、云端同步或 AI 服务。业务时区、备份与恢复都在这里管理。"
+    >
+      <template #actions>
+        <span class="local-pill"><ShieldCheck :size="17" aria-hidden="true" />仅本机回环访问</span>
+      </template>
+    </PageHeader>
 
     <ErrorBlock v-if="error" :message="error" @retry="load" />
     <section v-if="loading && !settings" class="card card-pad"><LoadingBlock :rows="5" label="正在读取本地设置" /></section>

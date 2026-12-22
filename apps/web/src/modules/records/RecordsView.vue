@@ -21,6 +21,7 @@ import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import { useAppStore } from '../../stores/app'
 import {
   formatDate,
@@ -359,14 +360,15 @@ onMounted(() => {
 
 <template>
   <div class="page records-page">
-    <header class="page-header">
-      <div class="page-heading">
-        <p class="eyebrow">Action Records / 行动记录</p>
-        <h1 class="page-title">已经发生的行动，是事实。</h1>
-        <p class="page-subtitle">这里保存每次安排的执行结果与独立反馈。记录日期统一按 actualDate ?? plannedDate 展示；PENDING 不随时间变成未执行，已确认事实不能普通覆盖。</p>
-      </div>
-      <button type="button" class="btn btn-accent" @click="manualOpen = true"><Plus :size="18" aria-hidden="true" />手动补录历史执行</button>
-    </header>
+    <PageHeader
+      eyebrow="Action Records / 行动记录"
+      title="已经发生的行动，是事实。"
+      description="这里保存每次安排的执行结果与独立反馈。记录日期统一按 actualDate ?? plannedDate 展示；PENDING 不随时间变成未执行，已确认事实不能普通覆盖。"
+    >
+      <template #actions>
+        <button type="button" class="btn btn-accent" @click="manualOpen = true"><Plus :size="18" aria-hidden="true" />手动补录历史执行</button>
+      </template>
+    </PageHeader>
 
     <div v-if="batchFromRoute" class="notice-bar" role="status">
       <span><strong>同任务跨日期批量确认：</strong>只选择「{{ tasks.find((task) => task.id === filters.taskId)?.title ?? '当前任务' }}」的 PENDING 记录，每条可独立设置结果。</span>

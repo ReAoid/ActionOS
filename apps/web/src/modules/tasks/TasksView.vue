@@ -15,8 +15,10 @@ import type { GoalListItem, TaskListItem } from '../../shared/api/types'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import StatusBadge from '../../shared/components/StatusBadge.vue'
 import { useAppStore } from '../../stores/app'
+import { routes } from '../../shared/utils/routes'
 import {
   formatShortDate,
   priorityLabel,
@@ -128,14 +130,15 @@ onMounted(() => {
 
 <template>
   <div class="page tasks-page">
-    <header class="page-header">
-      <div class="page-heading">
-        <p class="eyebrow">Tasks / 任务</p>
-        <h1 class="page-title">下一步具体要做什么？</h1>
-        <p class="page-subtitle">任务负责执行。这里查询任务定义与当前计划安排；要修改名称、完成标准或所属关系，请进入所属目标的 Working Plan 正式提交。</p>
-      </div>
-      <RouterLink to="/goals" class="btn btn-secondary"><Target :size="17" aria-hidden="true" />前往目标与 Working Plan</RouterLink>
-    </header>
+    <PageHeader
+      eyebrow="Tasks / 任务"
+      title="下一步具体要做什么？"
+      description="任务负责执行。这里查询任务定义与当前计划安排；要修改名称、完成标准或所属关系，请进入所属目标的 Working Plan 正式提交。"
+    >
+      <template #actions>
+        <RouterLink :to="routes.goals()" class="btn btn-secondary"><Target :size="17" aria-hidden="true" />前往目标与 Working Plan</RouterLink>
+      </template>
+    </PageHeader>
 
     <form class="filter-bar" role="search" aria-label="筛选任务" @submit.prevent="search">
       <div class="field" style="flex: 1.5 1 14rem">

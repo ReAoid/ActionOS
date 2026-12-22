@@ -15,13 +15,13 @@ test('完整行动闭环：创建目标 → 正式计划 → 安排 → 确认 �
 
   await page.getByRole('navigation', { name: '一级导航' }).getByRole('link', { name: '目标', exact: true }).click()
   await expect(page).toHaveURL(/\/goals$/)
-  await page.locator('.page-header').getByRole('button', { name: '创建目标' }).click()
+  await page.locator('.page-header').getByRole('button', { name: '新建目标' }).click()
 
   const createDialog = page.getByRole('dialog', { name: '创建一个新目标' })
   await createDialog.getByLabel(/目标名称/).fill(title)
-  await createDialog.getByLabel(/^描述/).fill('通过浏览器端到端流程验证目标到验收的完整闭环。')
+  await createDialog.getByLabel(/背景描述/).fill('通过浏览器端到端流程验证目标到验收的完整闭环。')
   await createDialog.getByLabel(/预期结果/).fill('完成全部练习并通过最终自测')
-  await createDialog.getByLabel(/整体完成标准/).fill('完成全部章节练习\n最终自测正确率达到 80%')
+  await createDialog.getByLabel(/目标验收标准/).fill('完成全部章节练习\n最终自测正确率达到 80%')
   await createDialog.getByRole('button', { name: /创建目标与 V1/ }).click()
 
   await expect(page).toHaveURL(/\/goals\/[^/]+$/)
@@ -150,16 +150,17 @@ test('完整行动闭环：创建目标 → 正式计划 → 安排 → 确认 �
   await expect(page.getByText('按计划完成了全部练习，错误集中在应用题。').first()).toBeVisible()
 })
 
-test('移动端信息架构：五项一级导航可用、页面不产生横向滚动', async ({ page }) => {
+test('移动端信息架构：六项一级导航可用、页面不产生横向滚动', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/today')
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
   const mobileNav = page.getByRole('navigation', { name: '移动端主导航' })
   await expect(mobileNav).toBeVisible()
-  await expect(mobileNav.getByRole('link')).toHaveCount(5)
+  await expect(mobileNav.getByRole('link')).toHaveCount(6)
+  await expect(mobileNav.locator('.mobile-nav-label')).toHaveText(['总览', '今日', '目标', '任务', '记录', '设置'])
   await mobileNav.getByRole('link', { name: '目标' }).click()
   await expect(page).toHaveURL(/\/goals$/)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('你想实现什么？')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('我的目标')
   const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
   expect(hasOverflow).toBe(false)
   await mobileNav.getByRole('link', { name: '设置' }).click()
@@ -167,6 +168,120 @@ test('移动端信息架构：五项一级导航可用、页面不产生横向�
   await expect(page.getByRole('heading', { level: 1 })).toContainText('只保存在这台设备')
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false)
 })
+
+test('总览入口与旧路由兼容：根路径进入总览占位页，一级导航与设置入口保持可用', async ({ page }) => {
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/overview$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('总览')
+  await expect(page.getByText('总览数据尚未接入')).toBeVisible()
+
+  const desktopNav = page.getByRole('navigation', { name: '一级导航' })
+  await expect(desktopNav.getByRole('link')).toHaveCount(5)
+  await expect(desktopNav.locator('.nav-label')).toHaveText(['总览', '今日', '目标', '任务', '行动记录'])
+  const settingsNav = page.getByRole('navigation', { name: '设置导航' })
+  await expect(settingsNav.getByRole('link', { name: '设置' })).toBeVisible()
+
+  await page.goto('/today')
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('今天')
+  await page.goto('/goals')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('我的目标')
+  await page.goto('/tasks')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('下一步具体要做什么？')
+  await page.goto('/records')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('已经发生的行动，是事实。')
+  await page.goto('/settings')
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('只保存在这台设备')
+})
+
+test('侧边栏折叠：收起后保留图标与设置入口，刷新后保持状态', async ({ page }) => {
+  await page.goto('/overview')
+  const shell = page.locator('.app-shell')
+  const sidebar = page.locator('.sidebar')
+  const toggle = page.getByRole('button', { name: '收起侧边栏' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+  const expandedWidth = await sidebar.evaluate((el) => el.getBoundingClientRect().width)
+  expect(expandedWidth).toBeGreaterThan(150)
+
+  await toggle.click()
+  await expect(page.getByRole('button', { name: '展开侧边栏' })).toHaveAttribute('aria-expanded', 'false')
+  await expect(shell).toHaveClass(/sidebar-collapsed/)
+  await expect(sidebar).toHaveClass(/collapsed/)
+  await expect.poll(async () => sidebar.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(100)
+  const collapsedWidth = await sidebar.evaluate((el) => el.getBoundingClientRect().width)
+  expect(collapsedWidth).toBeGreaterThanOrEqual(44)
+  await expect(page.getByRole('navigation', { name: '一级导航' }).getByRole('link')).toHaveCount(5)
+  await expect(page.getByRole('navigation', { name: '设置导航' }).getByRole('link', { name: '设置' })).toBeVisible()
+
+  await page.reload()
+  await expect(page.getByRole('button', { name: '展开侧边栏' })).toBeVisible()
+  await expect.poll(async () => sidebar.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(100)
+
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
+  await expect(page.getByRole('button', { name: '收起侧边栏' })).toBeVisible()
+  await expect.poll(async () => sidebar.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(150)
+})
+
+const responsiveViewports = [
+  { width: 320, height: 568 },
+  { width: 360, height: 740 },
+  { width: 390, height: 844 },
+]
+
+for (const viewport of responsiveViewports) {
+  test(`移动端响应式 ${viewport.width}×${viewport.height}：六项导航不溢出、标签不截断、点击区域达标`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.goto('/today')
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+
+    const mobileNav = page.getByRole('navigation', { name: '移动端主导航' })
+    await expect(mobileNav).toBeVisible()
+    await expect(mobileNav.getByRole('link')).toHaveCount(6)
+
+    const metrics = await page.evaluate(() => {
+      const nav = document.querySelector('.mobile-nav') as HTMLElement
+      const workspace = document.querySelector('.workspace') as HTMLElement
+      const items = Array.from(nav.querySelectorAll('.mobile-nav-item')) as HTMLElement[]
+      return {
+        docScrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        navScrollWidth: nav.scrollWidth,
+        navClientWidth: nav.clientWidth,
+        navHeight: nav.getBoundingClientRect().height,
+        workspacePaddingBottom: Number.parseFloat(getComputedStyle(workspace).paddingBottom),
+        items: items.map((item) => {
+          const rect = item.getBoundingClientRect()
+          const label = item.querySelector('.mobile-nav-label') as HTMLElement
+          return {
+            label: label.textContent?.trim() ?? '',
+            width: rect.width,
+            height: rect.height,
+            left: rect.left,
+            right: rect.right,
+            labelTruncated: label.scrollWidth > label.clientWidth + 1,
+          }
+        }),
+      }
+    })
+
+    expect(metrics.docScrollWidth).toBeLessThanOrEqual(metrics.innerWidth + 1)
+    expect(metrics.navScrollWidth).toBeLessThanOrEqual(metrics.navClientWidth + 1)
+    expect(metrics.workspacePaddingBottom).toBeGreaterThanOrEqual(metrics.navHeight)
+    expect(metrics.items).toHaveLength(6)
+    expect(metrics.items.map((item) => item.label)).toEqual(['总览', '今日', '目标', '任务', '记录', '设置'])
+    for (const item of metrics.items) {
+      expect(item.labelTruncated, `label ${item.label} should not be truncated`).toBe(false)
+      expect(item.left).toBeGreaterThanOrEqual(-1)
+      expect(item.right).toBeLessThanOrEqual(viewport.width + 1)
+      expect(item.width).toBeGreaterThan(0)
+      expect(item.height).toBeGreaterThanOrEqual(44)
+    }
+
+    await mobileNav.getByRole('link', { name: '目标' }).click()
+    await expect(page).toHaveURL(/\/goals$/)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+  })
+}
 
 test('设置页：业务时区校验、创建备份并校验备份文件', async ({ page }) => {
   await page.goto('/settings')

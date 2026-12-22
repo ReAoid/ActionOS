@@ -19,6 +19,7 @@ import type { ExecutionRecordItem, ScheduleResponse } from '../../shared/api/typ
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import StatusBadge from '../../shared/components/StatusBadge.vue'
 import { useAppStore } from '../../stores/app'
 import { addDays, relativeDateLabel, weekdayLabel } from '../../shared/utils/date'
@@ -112,31 +113,29 @@ onMounted(() => void load())
 
 <template>
   <div class="page today-page">
-    <header class="page-header">
-      <div class="page-heading">
-        <p class="eyebrow">Today / 今日行动</p>
-        <h1 class="page-title">{{ title }}</h1>
-        <p class="page-subtitle">
-          {{ formatDate(date) }} · {{ weekdayLabel(date) }}
-          <span v-if="relative" class="relative-tag">{{ relative }}</span>
-          <span> · 业务时区 {{ app.timeZone }}</span>
-        </p>
-      </div>
-      <div class="date-nav" role="group" aria-label="切换查看日期">
-        <button type="button" class="icon-button" aria-label="前一天" @click="shiftDate(-1)">
-          <ArrowLeft :size="18" aria-hidden="true" />
-        </button>
-        <label class="date-input-wrap">
-          <span class="sr-only">选择业务日期</span>
-          <CalendarDays :size="17" aria-hidden="true" />
-          <input v-model="date" class="date-input" type="date" aria-label="选择要查看的日期" />
-        </label>
-        <button type="button" class="icon-button" aria-label="后一天" @click="shiftDate(1)">
-          <ArrowRight :size="18" aria-hidden="true" />
-        </button>
-        <button type="button" class="btn btn-secondary btn-sm" :disabled="date === app.today" @click="goToday">回到今天</button>
-      </div>
-    </header>
+    <PageHeader eyebrow="Today / 今日行动" :title="title">
+      <p class="page-subtitle">
+        {{ formatDate(date) }} · {{ weekdayLabel(date) }}
+        <span v-if="relative" class="relative-tag">{{ relative }}</span>
+        <span> · 业务时区 {{ app.timeZone }}</span>
+      </p>
+      <template #actions>
+        <div class="date-nav" role="group" aria-label="切换查看日期">
+          <button type="button" class="icon-button" aria-label="前一天" @click="shiftDate(-1)">
+            <ArrowLeft :size="18" aria-hidden="true" />
+          </button>
+          <label class="date-input-wrap">
+            <span class="sr-only">选择业务日期</span>
+            <CalendarDays :size="17" aria-hidden="true" />
+            <input v-model="date" class="date-input" type="date" aria-label="选择要查看的日期" />
+          </label>
+          <button type="button" class="icon-button" aria-label="后一天" @click="shiftDate(1)">
+            <ArrowRight :size="18" aria-hidden="true" />
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="date === app.today" @click="goToday">回到今天</button>
+        </div>
+      </template>
+    </PageHeader>
 
     <ErrorBlock v-if="error" :message="error" @retry="load" />
 
