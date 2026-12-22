@@ -75,15 +75,16 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
           <h3>最近行动记录</h3>
           <p class="help">按记录日期倒序展示最近 5 条未软删除的阶段历史执行记录。</p>
         </div>
-        <ErrorBlock
-          v-if="recent.error"
-          :message="recent.error"
-          title="最近行动记录加载失败"
-          @retry="emit('retryRecent')"
-        />
-        <p v-if="recent.error && recent.requestId" class="tiny muted request-id">
-          请求编号：{{ recent.requestId }}
-        </p>
+        <template v-if="recent.error">
+          <ErrorBlock
+            :message="recent.error"
+            title="最近行动记录加载失败"
+            @retry="emit('retryRecent')"
+          />
+          <p v-if="recent.requestId" class="tiny muted request-id">
+            请求编号：{{ recent.requestId }}
+          </p>
+        </template>
         <LoadingBlock v-else-if="recent.loading" :rows="2" label="正在读取最近行动记录" />
         <template v-else>
           <ul v-if="recent.items.length" class="list-reset stack execution-list">
@@ -124,15 +125,16 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
           <h3>最近受阻记录</h3>
           <p class="help">仅展示已确认（CONFIRMED）且结果为 0% 的受阻记录；待确认记录与未执行不属于已确认受阻。</p>
         </div>
-        <ErrorBlock
-          v-if="blocked.error"
-          :message="blocked.error"
-          title="最近受阻记录加载失败"
-          @retry="emit('retryBlocked')"
-        />
-        <p v-if="blocked.error && blocked.requestId" class="tiny muted request-id">
-          请求编号：{{ blocked.requestId }}
-        </p>
+        <template v-if="blocked.error">
+          <ErrorBlock
+            :message="blocked.error"
+            title="最近受阻记录加载失败"
+            @retry="emit('retryBlocked')"
+          />
+          <p v-if="blocked.requestId" class="tiny muted request-id">
+            请求编号：{{ blocked.requestId }}
+          </p>
+        </template>
         <LoadingBlock v-else-if="blocked.loading" :rows="2" label="正在读取最近受阻记录" />
         <template v-else>
           <ul v-if="blocked.items.length" class="list-reset stack execution-list">
@@ -183,15 +185,16 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
           </p>
           <RouterLink :to="routes.records()" class="text-link tiny">前往执行记录页</RouterLink>
         </div>
-        <ErrorBlock
-          v-if="pending.error"
-          :message="pending.error"
-          title="待确认执行记录加载失败"
-          @retry="emit('retryPending')"
-        />
-        <p v-if="pending.error && pending.requestId" class="tiny muted request-id">
-          请求编号：{{ pending.requestId }}
-        </p>
+        <template v-if="pending.error">
+          <ErrorBlock
+            :message="pending.error"
+            title="待确认执行记录加载失败"
+            @retry="emit('retryPending')"
+          />
+          <p v-if="pending.requestId" class="tiny muted request-id">
+            请求编号：{{ pending.requestId }}
+          </p>
+        </template>
         <LoadingBlock v-else-if="pending.loading" :rows="2" label="正在读取待确认执行记录" />
         <template v-else>
           <ul v-if="pending.items.length" class="list-reset stack execution-list">

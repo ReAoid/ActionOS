@@ -630,6 +630,160 @@ describe('PhaseDetailView P/T/R 加载与错误隔离', () => {
     expect(wrapper.get('[data-testid="pending-total"]').text()).toContain('当前阶段有 4 条待确认执行记录')
   })
 
+  it('F10b: 最近行动失败且没有 requestId 时只显示错误，不显示空状态且不影响其他区块', async () => {
+    let failRecent = true
+    installMock({
+      ...defaultHandlers(),
+      recent: () => {
+        if (failRecent) {
+          throw new ApiError('INTERNAL_ERROR', '最近行动失败且无请求编号', 500)
+        }
+        return ok(
+          [makeRecord({ id: 'record-recent-no-request-id', actualContent: '重试后的最近行动' })],
+          makePagination({ page: 1, pageSize: 5, total: 1, totalPages: 1 }),
+        )
+      },
+    })
+    const { wrapper } = await mountView()
+    const recentBlock = wrapper.get('[data-testid="recent-executions"]')
+
+    expect(recentBlock.text()).toContain('最近行动记录加载失败')
+    expect(recentBlock.text()).toContain('最近行动失败且无请求编号')
+    expect(recentBlock.text()).not.toContain('请求编号：')
+    expect(recentBlock.find('.loading-block').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="recent-executions-empty"]').exists()).toBe(false)
+    expect(recentBlock.text()).not.toContain('这个阶段还没有历史执行记录。')
+
+    // 其他区块与 T 摘要正常显示。
+    expect(wrapper.get('[data-testid="blocked-executions"]').text()).toContain('受阻原因')
+    expect(wrapper.get('[data-testid="pending-total"]').text()).toContain('当前阶段有 1 条待确认执行记录')
+    expect(wrapper.get('[data-testid="pending-executions"]').text()).toContain('待确认快照标题')
+    expect(wrapper.get('[data-testid="task-summary-latest"]').text()).toContain('2026年12月20日 · 60%')
+
+    // 独立重试只请求最近行动，成功后显示记录且不出现空状态。
+    requests = []
+    failRecent = false
+    await clickRetry(wrapper, 'recent-executions')
+    expect(requests.map((request) => request.kind)).toEqual(['recent'])
+    expect(wrapper.find('[data-testid="recent-executions"] .error-block').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="recent-executions"]').text()).toContain('重试后的最近行动')
+    expect(wrapper.find('[data-testid="recent-executions-empty"]').exists()).toBe(false)
+  })
+
+  it('F10c: 最近受阻失败且没有 requestId 时只显示错误，不显示空状态且不影响其他区块', async () => {
+    let failBlocked = true
+    installMock({
+      ...defaultHandlers(),
+      blocked: () => {
+        if (failBlocked) {
+          throw new ApiError('INTERNAL_ERROR', '受阻记录失败且无请求编号', 500)
+        }
+        return ok(
+          [makeRecord({ id: 'record-blocked-no-request-id', result: 0, blocker: '重试后的受阻原因' })],
+          makePagination({ page: 1, pageSize: 5, total: 1, totalPages: 1 }),
+        )
+      },
+    })
+    const { wrapper } = await mountView()
+    const blockedBlock = wrapper.get('[data-testid="blocked-executions"]')
+
+    expect(blockedBlock.text()).toContain('最近受阻记录加载失败')
+    expect(blockedBlock.text()).toContain('受阻记录失败且无请求编号')
+    expect(blockedBlock.text()).not.toContain('请求编号：')
+    expect(blockedBlock.find('.loading-block').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="blocked-executions-empty"]').exists()).toBe(false)
+    expect(blockedBlock.text()).not.toContain('这个阶段还没有已确认的 0% 受阻记录。')
+
+    // 其他区块与 T 摘要正常显示。
+    expect(wrapper.get('[data-testid="recent-executions"]').text()).toContain('最近行动内容')
+    expect(wrapper.get('[data-testid="pending-total"]').text()).toContain('当前阶段有 1 条待确认执行记录')
+    expect(wrapper.get('[data-testid="pending-executions"]').text()).toContain('待确认快照标题')
+    expect(wrapper.get('[data-testid="task-summary-latest"]').text()).toContain('2026年12月20日 · 60%')
+
+    // 独立重试只请求受阻记录，成功后显示记录且不出现空状态。
+    requests = []
+    failBlocked = false
+    await clickRetry(wrapper, 'blocked-executions')
+    expect(requests.map((request) => request.kind)).toEqual(['blocked'])
+    expect(wrapper.find('[data-testid="blocked-executions"] .error-block').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="blocked-executions"]').text()).toContain('重试后的受阻原因')
+    expect(wrapper.find('[data-testid="blocked-executions-empty"]').exists()).toBe(false)
+  })
+
+  it('F10d: 待确认失败且没有 requestId 时只显示错误与数量暂不可用，不显示空状态或 0', async () => {
+    let failPending = true
+    installMock({
+      ...defaultHandlers(),
+      pending: () => {
+        if (failPending) {
+          throw new ApiError('INTERNAL_ERROR', '待确认失败且无请求编号', 500)
+        }
+        return ok(
+          [
+            makeRecord({
+              id: 'record-pending-no-request-id',
+              taskSnapshot: {
+                ...makeRecord().taskSnapshot,
+                title: '重试后的待确认标题',
+              },
+            }),
+          ],
+          makePagination({ page: 1, pageSize: 5, total: 1, totalPages: 1 }),
+        )
+      },
+    })
+    const { wrapper } = await mountView()
+    const pendingBlock = wrapper.get('[data-testid="pending-executions"]')
+
+    expect(pendingBlock.text()).toContain('待确认执行记录加载失败')
+    expect(pendingBlock.text()).toContain('待确认失败且无请求编号')
+    expect(wrapper.get('[data-testid="pending-total"]').text()).toBe('待确认数量暂不可用')
+    expect(pendingBlock.text()).not.toContain('当前阶段有 0 条')
+    expect(pendingBlock.text()).not.toContain('请求编号：')
+    expect(pendingBlock.find('.loading-block').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pending-executions-empty"]').exists()).toBe(false)
+    expect(pendingBlock.text()).not.toContain('当前阶段没有待确认执行记录。')
+
+    // 其他区块与 T 摘要正常显示。
+    expect(wrapper.get('[data-testid="recent-executions"]').text()).toContain('最近行动内容')
+    expect(wrapper.get('[data-testid="blocked-executions"]').text()).toContain('受阻原因')
+    expect(wrapper.get('[data-testid="task-summary-latest"]').text()).toContain('2026年12月20日 · 60%')
+
+    // 独立重试只请求待确认记录，成功后显示数量与记录且不出现空状态。
+    requests = []
+    failPending = false
+    await clickRetry(wrapper, 'pending-executions')
+    expect(requests.map((request) => request.kind)).toEqual(['pending'])
+    expect(wrapper.find('[data-testid="pending-executions"] .error-block').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="pending-total"]').text()).toContain('当前阶段有 1 条待确认执行记录')
+    expect(wrapper.get('[data-testid="pending-executions"]').text()).toContain('重试后的待确认标题')
+    expect(wrapper.find('[data-testid="pending-executions-empty"]').exists()).toBe(false)
+  })
+
+  it('F10e: 三个执行记录区块失败且提供 requestId 时仍显示请求编号且不显示空状态', async () => {
+    installMock({
+      ...defaultHandlers(),
+      recent: () => {
+        throw new ApiError('INTERNAL_ERROR', '最近行动失败', 500, [], 'req-recent')
+      },
+      blocked: () => {
+        throw new ApiError('INTERNAL_ERROR', '受阻记录失败', 500, [], 'req-blocked')
+      },
+      pending: () => {
+        throw new ApiError('INTERNAL_ERROR', '待确认失败', 500, [], 'req-pending')
+      },
+    })
+    const { wrapper } = await mountView()
+
+    expect(wrapper.get('[data-testid="recent-executions"]').text()).toContain('请求编号：req-recent')
+    expect(wrapper.get('[data-testid="blocked-executions"]').text()).toContain('请求编号：req-blocked')
+    expect(wrapper.get('[data-testid="pending-executions"]').text()).toContain('请求编号：req-pending')
+    expect(wrapper.get('[data-testid="pending-total"]').text()).toBe('待确认数量暂不可用')
+    expect(wrapper.find('[data-testid="recent-executions-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="blocked-executions-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pending-executions-empty"]').exists()).toBe(false)
+  })
+
   it('F11: 待确认总数使用 pagination.total，而不是当前页 items.length', async () => {
     const items = Array.from({ length: 5 }, (_, index) =>
       makeRecord({ id: `pending-${index}`, status: 'PENDING', result: null }),
