@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
-  ArrowLeft,
   ArrowRight,
   CalendarRange,
   CircleAlert,
@@ -13,7 +12,6 @@ import {
   Network,
   Pause,
   Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -28,7 +26,10 @@ import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
 import StatusBadge from '../../shared/components/StatusBadge.vue'
+import ContextBreadcrumb from '../../shared/components/ContextBreadcrumb.vue'
+import GoalHierarchyTree from '../../shared/components/hierarchy/GoalHierarchyTree.vue'
 import { useAppStore } from '../../stores/app'
+import { routes } from '../../shared/utils/routes'
 import {
   acceptanceResultLabel,
   formatDate,
@@ -76,6 +77,14 @@ const progressWidth = computed(() => {
   if (!overview.value?.progress || overview.value.progress.totalPhases === 0) return '0%'
   return `${Math.round((overview.value.progress.acceptedPhases / overview.value.progress.totalPhases) * 100)}%`
 })
+const breadcrumbItems = computed(() => {
+  if (!goal.value) return []
+  return [
+    { label: '目标', to: routes.goals() },
+    { label: goal.value.title },
+  ]
+})
+let latestRequestId = 0
 
 const nextAction = computed<{
   eyebrow: string
@@ -90,7 +99,7 @@ const nextAction = computed<{
   const currentGoal = value?.goal
   if (!value || !currentGoal) return null
   if (currentGoal.status === 'TERMINATED') {
-    return { eyebrow: '已结束', title: '这个目标已经终止。', description: '已终止的目标不能恢复。已有计划版本、执行事实、反馈和验收记录继续保留。', label: '查看版本历史', to: `/goals/${goalId.value}/versions` }
+    return { eyebrow: '已结束', title: '这个目标已经终止。', description: '已终止的目标不能恢复。已有计划版本、执行事实、反馈和验收记录继续保留。', label: '查看版本历史', to: routes.goalVersions(goalId.value) }
   }
   if (currentGoal.status === 'COMPLETED') {
     return { eyebrow: '目标已完成', title: '目标已经通过独立验收。', description: '如果还需要继续推进，请到 Working Plan 做正式变更并提交新版本；完成后会进入重新打开流程，历史验收仍保留。', label: '查看目标验收历史', run: () => (activeTab.value = 'acceptance') }
@@ -106,10 +115,10 @@ const nextAction = computed<{
       if (value.prerequisites.met) {
         return { eyebrow: '进入验收', title: '目标已具备验收前置条件。', description: '确认进入待验收状态，然后独立执行目标验收。', label: '申请进入待验收', run: () => void goalAction('REQUEST_ACCEPTANCE'), tone: 'accent' }
       }
-      return { eyebrow: '检查计划', title: '当前正式计划还没有可执行阶段。', description: '请到 Working Plan 添加阶段或调整计划。', label: '打开 Working Plan', to: `/goals/${goalId.value}/plan` }
+      return { eyebrow: '检查计划', title: '当前正式计划还没有可执行阶段。', description: '请到 Working Plan 添加阶段或调整计划。', label: '打开 Working Plan', to: routes.goalPlan(goalId.value) }
     }
     const phase = currentPhase.value
-    if (phase.status === 'NOT_STARTED') return { eyebrow: '当前阶段 · 未开始', title: `准备开始「${phase.name}」。`, description: '前置阶段已经验收通过。由你明确开始后，阶段才会进入 ACTIVE。', label: '开始阶段', run: () => void phaseAction(phase, 'START'), to: `/goals/${goalId.value}/phases/${phase.id}` }
+    if (phase.status === 'NOT_STARTED') return { eyebrow: '当前阶段 · 未开始', title: `准备开始「${phase.name}」。`, description: '前置阶段已经验收通过。由你明确开始后，阶段才会进入 ACTIVE。', label: '开始阶段', run: () => void phaseAction(phase, 'START'), to: routes.phaseDetail(goalId.value, phase.id) }
     if (phase.status === 'ACTIVE') return { eyebrow: '当前阶段 · 进行中', title: `推进「${phase.name}」中的任务。`, description: `阶段内有 ${phase.progress.completedTasks} / ${phase.progress.totalTasks} 项必要任务已经完成。单次执行 100% 不会自动完成任务，也不会自动通过阶段验收。`, label: '查看阶段与任务', run: () => (activeTab.value = 'structure') }
     if (phase.status === 'PENDING_ACCEPTANCE') return { eyebrow: '当前阶段 · 待阶段验收', title: `「${phase.name}」已经具备验收条件。`, description: '任务完成只代表可以进入待验收，不等于阶段通过。请独立查看验收标准与证据。', label: '执行阶段验收', run: () => openPhaseAcceptance(phase), tone: 'accent' }
     if (phase.status === 'ON_HOLD') {
@@ -118,7 +127,7 @@ const nextAction = computed<{
     }
   }
   if (!value.hasPhases) {
-    if (tasks.value.length === 0) return { eyebrow: '无阶段目标', title: '还没有当前计划任务。', description: '无阶段目标不需要虚构阶段。请在 Working Plan 中直接添加具体、可执行的任务。', label: '打开 Working Plan', to: `/goals/${goalId.value}/plan` }
+    if (tasks.value.length === 0) return { eyebrow: '无阶段目标', title: '还没有当前计划任务。', description: '无阶段目标不需要虚构阶段。请在 Working Plan 中直接添加具体、可执行的任务。', label: '打开 Working Plan', to: routes.goalPlan(goalId.value) }
     if (unfinishedTasks.value.length === 0) {
       if (value.prerequisites.met) return { eyebrow: '等待目标验收', title: '所有必要任务已经完成。', description: '任务完成不等于目标完成。请明确申请进入待验收，再独立确认目标验收。', label: '申请进入待验收', run: () => void goalAction('REQUEST_ACCEPTANCE'), tone: 'accent' }
       return { eyebrow: '处理前置条件', title: '目标验收前置条件尚未满足。', description: value.prerequisites.reasons.join(' ') || '请检查计划与依赖关系。', label: '查看目标验收', run: () => (activeTab.value = 'acceptance') }
@@ -129,16 +138,19 @@ const nextAction = computed<{
 })
 
 async function load() {
+  const requestId = ++latestRequestId
   loading.value = true
   error.value = ''
   try {
     const result = await api.get<GoalOverview>(`/goals/${goalId.value}/overview`)
+    if (requestId !== latestRequestId) return
     overview.value = result.data
     priorityDraft.value = result.data.goal.priority
   } catch (e) {
+    if (requestId !== latestRequestId) return
     error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (requestId === latestRequestId) loading.value = false
   }
 }
 
@@ -200,7 +212,7 @@ async function runConfirm() {
       await api.delete(`/goals/${goalId.value}`)
       app.notify('目标已软删除，可在目标列表开启「包含已删除」后恢复。', 'success')
       confirm.value = null
-      await router.push('/goals')
+      await router.push(routes.goals())
     }
   } catch (e) {
     app.notify(errorMessage(e), 'error')
@@ -247,13 +259,16 @@ function openGoalAcceptance() {
 }
 
 function openReopenPlan(phase: Phase) {
-  void router.push({ path: `/goals/${goalId.value}/plan`, query: { reopen: phase.id } })
+  void router.push({ path: routes.goalPlan(goalId.value), query: { reopen: phase.id } })
 }
 
 watch(
   goalId,
   () => {
     activeTab.value = 'overview'
+    overview.value = null
+    error.value = ''
+    loading.value = true
     void load()
   },
 )
@@ -262,13 +277,13 @@ onMounted(() => void load())
 
 <template>
   <div class="page goal-detail-page">
-    <RouterLink to="/goals" class="back-link"><ArrowLeft :size="16" aria-hidden="true" />返回目标列表</RouterLink>
-
     <ErrorBlock v-if="error" :message="error" @retry="load" />
     <template v-else-if="loading && !overview">
       <section class="card card-pad"><LoadingBlock :rows="5" label="正在读取目标概览" /></section>
     </template>
     <template v-else-if="overview && goal">
+      <ContextBreadcrumb :items="breadcrumbItems" class="goal-breadcrumb" />
+
       <header class="goal-header">
         <div class="goal-header-main">
           <div class="badge-row">
@@ -286,16 +301,16 @@ onMounted(() => void load())
           </div>
         </div>
         <div class="goal-header-actions">
-          <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-primary">
+          <RouterLink :to="routes.goalPlan(goalId)" class="btn btn-primary">
             <FilePenLine :size="17" aria-hidden="true" />编辑 Working Plan
           </RouterLink>
-          <RouterLink :to="`/goals/${goalId}/review`" class="btn btn-secondary">
+          <RouterLink :to="routes.goalReview(goalId)" class="btn btn-secondary">
             <Network :size="16" aria-hidden="true" />审查整个 WorkPlan
           </RouterLink>
-          <RouterLink :to="`/goals/${goalId}/ai`" class="btn btn-secondary">
+          <RouterLink :to="routes.goalAi(goalId)" class="btn btn-secondary">
             <Sparkles :size="16" aria-hidden="true" />AI 辅助
           </RouterLink>
-          <RouterLink :to="`/goals/${goalId}/versions`" class="btn btn-secondary">
+          <RouterLink :to="routes.goalVersions(goalId)" class="btn btn-secondary">
             <History :size="17" aria-hidden="true" />版本历史
           </RouterLink>
 
@@ -345,7 +360,7 @@ onMounted(() => void load())
 
       <div v-if="overview.workspace.hasUncommittedChanges" class="notice-bar" role="status">
         <span><strong>Working Plan 有未提交修改。</strong> 草稿不会影响当前的今日行动或正式版本；提交后才会生成新的正式计划版本。</span>
-        <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-sm btn-accent">审阅并提交</RouterLink>
+        <RouterLink :to="routes.goalPlan(goalId)" class="btn btn-sm btn-accent">审阅并提交</RouterLink>
       </div>
 
       <section v-if="nextAction" class="next-card card">
@@ -357,7 +372,7 @@ onMounted(() => void load())
         <div class="next-actions">
           <RouterLink v-if="nextAction.to" :to="nextAction.to" class="btn btn-primary btn-lg">{{ nextAction.label }}<ArrowRight :size="17" aria-hidden="true" /></RouterLink>
           <button v-else type="button" class="btn btn-lg" :class="nextAction.tone === 'accent' ? 'btn-accent' : 'btn-primary'" :disabled="Boolean(actionLoading)" @click="nextAction.run">{{ nextAction.label }}</button>
-          <RouterLink v-if="nextAction.to" :to="`/goals/${goalId}/plan`" class="text-link small">打开 Working Plan<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink v-if="nextAction.to" :to="routes.goalPlan(goalId)" class="text-link small">打开 Working Plan<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
         </div>
       </section>
 
@@ -397,8 +412,8 @@ onMounted(() => void load())
 
       <nav class="tabs" aria-label="目标详情分区">
         <button type="button" class="tab" :aria-selected="activeTab === 'overview'" role="tab" @click="activeTab = 'overview'">概览</button>
-        <button type="button" class="tab" :aria-selected="activeTab === 'structure'" role="tab" @click="activeTab = 'structure'">阶段与任务<span class="tab-count">{{ phases.length || tasks.length }}</span></button>
-        <button type="button" class="tab" :aria-selected="activeTab === 'records'" role="tab" @click="activeTab = 'records'">行动与反馈<span class="tab-count">{{ overview.recentRecords.length }}</span></button>
+        <button type="button" class="tab" :aria-selected="activeTab === 'structure'" role="tab" @click="activeTab = 'structure'">阶段与任务<span class="tab-count">{{ phases.length }} 阶段 · {{ tasks.length }} 任务</span></button>
+        <button type="button" class="tab" :aria-selected="activeTab === 'records'" role="tab" @click="activeTab = 'records'">行动与反馈<span class="tab-count">最近</span></button>
         <button type="button" class="tab" :aria-selected="activeTab === 'acceptance'" role="tab" @click="activeTab = 'acceptance'">目标验收<span class="tab-count">{{ overview.goalAcceptances.length }}</span></button>
       </nav>
 
@@ -411,7 +426,7 @@ onMounted(() => void load())
                   <h2 class="section-title">目标正式定义</h2>
                   <p class="section-kicker">这些字段只能通过 Working Plan 正式提交来修改。</p>
                 </div>
-                <RouterLink :to="`/goals/${goalId}/plan`" class="text-link">在 Working Plan 中编辑<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
+                <RouterLink :to="routes.goalPlan(goalId)" class="text-link">在 Working Plan 中编辑<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
               </div>
               <dl class="definition-list">
                 <div>
@@ -454,7 +469,7 @@ onMounted(() => void load())
                     </span>
                     <div class="grow">
                       <div class="row between align-start">
-                        <RouterLink :to="`/goals/${goalId}/phases/${phase.id}`" class="roadmap-name">{{ phase.name }}</RouterLink>
+                        <RouterLink :to="routes.phaseDetail(goalId, phase.id)" class="roadmap-name">{{ phase.name }}</RouterLink>
                         <StatusBadge :status="phase.status" :label="phaseStatusLabel(phase.status)" />
                       </div>
                       <p class="tiny muted" style="margin: 0.25rem 0 0">{{ phase.expectedResult }}</p>
@@ -469,7 +484,7 @@ onMounted(() => void load())
                     <span class="muted small">这不是目标进度百分比。目标完成仍需要独立 GoalAcceptance。</span>
                   </div>
                   <div class="task-check-grid">
-                    <RouterLink v-for="task in tasks" :key="task.id" :to="`/tasks/${task.id}`" class="task-check-chip" :class="{ done: task.status === 'COMPLETED' }">
+                    <RouterLink v-for="task in tasks" :key="task.id" :to="routes.taskDetail(task.id)" class="task-check-chip" :class="{ done: task.status === 'COMPLETED' }">
                       <CircleCheck v-if="task.status === 'COMPLETED'" :size="16" aria-hidden="true" />
                       <span v-else class="unchecked-dot" aria-hidden="true" />
                       <span class="grow">{{ task.title }}</span>
@@ -489,14 +504,14 @@ onMounted(() => void load())
                 <div><dt>草稿状态</dt><dd><span class="badge" :class="overview.workspace.hasUncommittedChanges ? 'badge-warning' : 'badge-success'">{{ overview.workspace.hasUncommittedChanges ? '存在未提交修改' : '与正式版本一致' }}</span></dd></div>
                 <div><dt>最近保存</dt><dd>{{ formatDateTime(overview.workspace.updatedAt) }}</dd></div>
               </dl>
-              <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-secondary" style="width: 100%; margin-top: 0.9rem"><FilePenLine :size="16" aria-hidden="true" />打开 Working Plan</RouterLink>
+              <RouterLink :to="routes.goalPlan(goalId)" class="btn btn-secondary" style="width: 100%; margin-top: 0.9rem"><FilePenLine :size="16" aria-hidden="true" />打开 Working Plan</RouterLink>
             </section>
 
             <section v-if="overview.hasPhases" class="card card-pad">
               <h2 class="section-title" style="margin-bottom: 0.85rem">阶段概览</h2>
               <ul class="list-reset side-phase-list">
                 <li v-for="phase in phases" :key="phase.id">
-                  <RouterLink :to="`/goals/${goalId}/phases/${phase.id}`" class="side-phase card-interactive">
+                  <RouterLink :to="routes.phaseDetail(goalId, phase.id)" class="side-phase card-interactive">
                     <span class="grow"><strong>{{ phase.sequence }} · {{ phase.name }}</strong><small>{{ phase.progress.completedTasks }} / {{ phase.progress.totalTasks }} 项任务完成</small></span>
                     <StatusBadge :status="phase.status" :label="phaseStatusLabel(phase.status)" />
                   </RouterLink>
@@ -507,79 +522,17 @@ onMounted(() => void load())
         </div>
       </div>
 
-      <div v-else-if="activeTab === 'structure'" class="tab-panel stack-lg">
-        <section v-if="overview.hasPhases" class="stack">
-          <div class="section-heading" style="margin-bottom: 0">
-            <div>
-              <h2 class="section-title">阶段</h2>
-              <p class="section-kicker">每个阶段必须独立验收；阶段完成不自动等于目标完成。</p>
-            </div>
-          </div>
-          <article v-for="phase in phases" :key="phase.id" class="card card-pad phase-card">
-            <div class="phase-card-head">
-              <div class="phase-number" aria-hidden="true">{{ phase.sequence }}</div>
-              <div class="grow">
-                <div class="row between align-start" style="flex-wrap: wrap">
-                  <div>
-                    <RouterLink :to="`/goals/${goalId}/phases/${phase.id}`" class="phase-name">{{ phase.name }}</RouterLink>
-                    <p class="small muted" style="margin: 0.2rem 0 0">{{ phase.expectedResult }}</p>
-                  </div>
-                  <div class="badge-row">
-                    <StatusBadge :status="phase.status" :label="phaseStatusLabel(phase.status)" />
-                    <span v-if="phase.latestAcceptance" class="badge" :class="phase.latestAcceptance.result === 'PASS' ? 'badge-success' : 'badge-danger'">
-                      最近验收 {{ acceptanceResultLabel(phase.latestAcceptance.result) }}
-                    </span>
-                  </div>
-                </div>
-                <div class="meta-line">
-                  <span>{{ phase.progress.completedTasks }} / {{ phase.progress.totalTasks }} 项必要任务完成</span>
-                  <span v-if="phase.statusBeforeHold">暂停前状态：{{ phaseStatusLabel(phase.statusBeforeHold) }}</span>
-                </div>
-              </div>
-            </div>
-            <div class="phase-actions">
-              <RouterLink :to="`/goals/${goalId}/phases/${phase.id}`" class="btn btn-secondary btn-sm">查看阶段详情与验收历史</RouterLink>
-              <button v-if="phase.status === 'NOT_STARTED'" type="button" class="btn btn-primary btn-sm" :disabled="Boolean(actionLoading)" @click="phaseAction(phase, 'START')"><Play :size="15" aria-hidden="true" />开始阶段</button>
-              <button v-if="phase.status === 'ACTIVE'" type="button" class="btn btn-secondary btn-sm" :disabled="Boolean(actionLoading)" @click="phaseAction(phase, 'PAUSE')"><Pause :size="15" aria-hidden="true" />暂停阶段</button>
-              <button v-if="phase.status === 'PENDING_ACCEPTANCE'" type="button" class="btn btn-accent btn-sm" @click="openPhaseAcceptance(phase)"><ShieldCheck :size="15" aria-hidden="true" />执行阶段验收</button>
-              <button v-if="phase.status === 'ON_HOLD'" type="button" class="btn btn-primary btn-sm" :disabled="Boolean(actionLoading)" @click="phaseAction(phase, 'RESUME')"><Play :size="15" aria-hidden="true" />{{ phase.statusBeforeHold === 'ACCEPTED' ? '明确恢复阶段' : '恢复阶段' }}</button>
-              <button v-if="phase.status === 'ACCEPTED'" type="button" class="btn btn-secondary btn-sm" @click="openReopenPlan(phase)"><RotateCcw :size="15" aria-hidden="true" />通过正式计划重新打开</button>
-            </div>
-          </article>
-        </section>
-        <div v-else class="notice-bar">
-          <span><strong>这是一个无阶段目标。</strong> 系统不会为了显示进度而创建虚构阶段。</span>
-          <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-sm btn-secondary">在 Working Plan 中管理任务</RouterLink>
-        </div>
-
-        <section class="card card-pad">
-          <div class="section-heading">
-            <div>
-              <h2 class="section-title">当前正式计划任务</h2>
-              <p class="section-kicker">当前计划中的任务定义只能通过 Working Plan 修改；移出计划不等于软删除。</p>
-            </div>
-          </div>
-          <div v-if="tasks.length === 0">
-            <EmptyState title="还没有当前计划任务" description="任务定义在 Working Plan 中编辑并正式提交后，才会出现在当前正式计划中。">
-              <RouterLink :to="`/goals/${goalId}/plan`" class="btn btn-primary"><Plus :size="16" aria-hidden="true" />打开 Working Plan</RouterLink>
-            </EmptyState>
-          </div>
-          <div v-else class="data-table-wrap">
-            <table class="data-table">
-              <thead><tr><th>任务</th><th>所属阶段</th><th>生命周期</th><th>优先级</th><th>最近安排</th><th></th></tr></thead>
-              <tbody>
-                <tr v-for="task in tasks" :key="task.id">
-                  <td><RouterLink :to="`/tasks/${task.id}`" class="table-main-link">{{ task.title }}</RouterLink><div class="tiny muted">{{ truncate(task.description, 50) }}</div></td>
-                  <td>{{ task.phaseName ?? '无阶段' }}</td>
-                  <td><StatusBadge :status="task.status" :label="taskStatusLabel(task.status)" /></td>
-                  <td>{{ priorityLabel(task.priority) }}</td>
-                  <td class="small">{{ task.plannedDate ? `${formatShortDate(task.plannedDate)} ${task.plannedTime ?? ''}` : '尚未安排' }}</td>
-                  <td><RouterLink :to="`/tasks/${task.id}`" class="text-link">查看<ArrowRight :size="14" aria-hidden="true" /></RouterLink></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
+      <div v-else-if="activeTab === 'structure'" class="tab-panel">
+        <GoalHierarchyTree :goal-id="goalId" :phases="phases" :tasks="tasks">
+          <template #phase-actions="{ phase }">
+            <RouterLink :to="routes.phaseDetail(goalId, phase.id)" class="btn btn-secondary btn-sm">查看阶段详情与验收历史</RouterLink>
+            <button v-if="phase.status === 'NOT_STARTED'" type="button" class="btn btn-primary btn-sm" :disabled="Boolean(actionLoading)" @click="phaseAction(phase, 'START')"><Play :size="15" aria-hidden="true" />开始阶段</button>
+            <button v-if="phase.status === 'ACTIVE'" type="button" class="btn btn-secondary btn-sm" :disabled="Boolean(actionLoading)" @click="phaseAction(phase, 'PAUSE')"><Pause :size="15" aria-hidden="true" />暂停阶段</button>
+            <button v-if="phase.status === 'PENDING_ACCEPTANCE'" type="button" class="btn btn-accent btn-sm" @click="openPhaseAcceptance(phase)"><ShieldCheck :size="15" aria-hidden="true" />执行阶段验收</button>
+            <button v-if="phase.status === 'ON_HOLD'" type="button" class="btn btn-primary btn-sm" :disabled="Boolean(actionLoading)" @click="phaseAction(phase, 'RESUME')"><Play :size="15" aria-hidden="true" />{{ phase.statusBeforeHold === 'ACCEPTED' ? '明确恢复阶段' : '恢复阶段' }}</button>
+            <button v-if="phase.status === 'ACCEPTED'" type="button" class="btn btn-secondary btn-sm" @click="openReopenPlan(phase)"><RotateCcw :size="15" aria-hidden="true" />通过正式计划重新打开</button>
+          </template>
+        </GoalHierarchyTree>
       </div>
 
       <div v-else-if="activeTab === 'records'" class="tab-panel split-2">
@@ -590,7 +543,7 @@ onMounted(() => void load())
           <ul v-if="overview.recentRecords.length" class="list-reset record-row-list">
             <li v-for="record in overview.recentRecords" :key="record.id" class="record-row">
               <div class="grow">
-                <p class="record-title"><RouterLink :to="`/records/${record.id}`">{{ record.taskTitle }}</RouterLink></p>
+                <p class="record-title"><RouterLink :to="routes.recordDetail(record.id)">{{ record.taskTitle }}</RouterLink></p>
                 <div class="meta-line">
                   <span>{{ formatShortDate(record.recordDate) }}</span>
                   <span v-if="record.phaseName">{{ record.phaseName }}</span>
@@ -606,9 +559,9 @@ onMounted(() => void load())
             </li>
           </ul>
           <EmptyState v-else title="还没有执行记录" description="在日常安排中把任务放到某一天，系统才会生成 PENDING 记录。">
-            <RouterLink to="/tasks" class="btn btn-secondary">去任务页安排</RouterLink>
+            <RouterLink :to="routes.tasks()" class="btn btn-secondary">去任务页安排</RouterLink>
           </EmptyState>
-          <div style="margin-top: 1rem"><RouterLink to="/records" class="text-link">查看全部行动记录<ArrowRight :size="15" aria-hidden="true" /></RouterLink></div>
+          <div style="margin-top: 1rem"><RouterLink :to="routes.records()" class="text-link">查看全部行动记录<ArrowRight :size="15" aria-hidden="true" /></RouterLink></div>
         </section>
         <section class="card card-pad">
           <div class="section-heading">
@@ -716,19 +669,8 @@ onMounted(() => void load())
 </template>
 
 <style scoped>
-.back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
+.goal-breadcrumb {
   align-self: flex-start;
-  font-size: 0.85rem;
-  font-weight: 650;
-  color: var(--color-muted-foreground);
-}
-
-.back-link:hover {
-  color: var(--color-primary-strong);
-  text-decoration: none;
 }
 
 .goal-header {
@@ -913,6 +855,7 @@ onMounted(() => void load())
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.18);
   font-size: 0.7rem;
+  white-space: nowrap;
 }
 
 .tab[aria-selected='true'] .tab-count {
@@ -1133,49 +1076,6 @@ onMounted(() => void load())
   color: var(--color-muted-foreground);
 }
 
-.phase-card {
-  padding: 1rem 1.15rem;
-}
-
-.phase-card-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.8rem;
-}
-
-.phase-number {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 auto;
-  border-radius: 11px;
-  background: var(--color-primary-dark);
-  color: #fff;
-  font-weight: 700;
-}
-
-.phase-name {
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--color-primary-dark);
-}
-
-.phase-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-top: 0.85rem;
-  padding-top: 0.8rem;
-  padding-left: 3.05rem;
-  border-top: 1px solid var(--color-border);
-}
-
-.table-main-link {
-  font-weight: 650;
-  color: var(--color-primary-dark);
-}
-
 .feedback-mini {
   padding: 0.8rem;
   border: 1px solid var(--color-border);
@@ -1289,10 +1189,6 @@ onMounted(() => void load())
   .goal-more-actions-menu {
     right: 0;
     left: auto;
-  }
-
-  .phase-actions {
-    padding-left: 0;
   }
 }
 

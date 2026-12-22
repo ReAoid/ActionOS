@@ -66,12 +66,12 @@ test('完整行动闭环：创建目标 → 正式计划 → 安排 → 确认 �
   await expect(page.getByText(/正式计划已提交/).first()).toBeVisible()
 
   await page.getByRole('tab', { name: /阶段与任务/ }).click()
-  const goalPhaseCard = page.locator('.phase-card').first()
+  const goalPhaseCard = page.locator('[data-testid="phase-node"]').first()
   await expect(goalPhaseCard.getByText('基础阶段', { exact: true })).toBeVisible()
   await goalPhaseCard.getByRole('button', { name: '开始阶段' }).click()
   await expect(goalPhaseCard.getByText('进行中').first()).toBeVisible()
 
-  await page.locator('.data-table').getByRole('link', { name: taskTitle, exact: true }).click()
+  await page.locator('[data-testid="goal-hierarchy"]').getByRole('link', { name: taskTitle, exact: true }).click()
   await expect(page).toHaveURL(/\/tasks\/[^/]+$/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(taskTitle)
   await page.getByRole('button', { name: '开始执行', exact: true }).click()
@@ -103,7 +103,7 @@ test('完整行动闭环：创建目标 → 正式计划 → 安排 → 确认 �
   await page.locator('.task-header-links').getByRole('link', { name: title, exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
   await page.getByRole('tab', { name: /阶段与任务/ }).click()
-  const readyPhaseCard = page.locator('.phase-card').first()
+  const readyPhaseCard = page.locator('[data-testid="phase-node"]').first()
   await expect(readyPhaseCard.getByText('待验收').first()).toBeVisible()
   await readyPhaseCard.getByRole('button', { name: /执行阶段验收/ }).click()
 
@@ -148,6 +148,189 @@ test('完整行动闭环：创建目标 → 正式计划 → 安排 → 确认 �
   await feedbackDialog.getByRole('button', { name: '保存反馈', exact: true }).click()
   await expect(page.getByText(/反馈已独立保存/).first()).toBeVisible()
   await expect(page.getByText('按计划完成了全部练习，错误集中在应用题。').first()).toBeVisible()
+})
+
+test('目标详情层级：Goal → Phase → Task、空阶段、无阶段任务、孤儿任务、折叠与面包屑', async ({ page }) => {
+  const stamp = Date.now()
+  const goalTitle = `E2E 层级目标 ${stamp}`
+  const phaseAName = `阶段 A ${stamp}`
+  const phaseBName = `阶段 B ${stamp}`
+  const taskAName = `阶段任务 ${stamp}`
+  const taskUnphased = `无阶段任务 ${stamp}`
+
+  await page.goto('/goals')
+  await page.locator('.page-header').getByRole('button', { name: '新建目标' }).click()
+
+  const createDialog = page.getByRole('dialog', { name: '创建一个新目标' })
+  await createDialog.getByLabel(/目标名称/).fill(goalTitle)
+  await createDialog.getByLabel(/背景描述/).fill('验证目标详情的层级结构、无阶段任务与孤儿任务分组。')
+  await createDialog.getByLabel(/预期结果/).fill('清晰展示 Goal → Phase → Task')
+  await createDialog.getByLabel(/目标验收标准/).fill('层级展示正确\n原有操作可用')
+  await createDialog.getByRole('button', { name: /创建目标与 V1/ }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+$/)
+
+  const breadcrumb = page.getByRole('navigation', { name: '面包屑导航' })
+  await expect(breadcrumb).toContainText(goalTitle)
+  await expect(breadcrumb.getByRole('link', { name: '目标', exact: true })).toHaveAttribute('href', '/goals')
+
+  await page.getByRole('link', { name: /编辑 Working Plan/ }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+\/plan$/)
+
+  await page.getByRole('button', { name: /添加阶段/ }).click()
+  const phaseACard = page.locator('.phase-edit-card').nth(0)
+  await phaseACard.getByLabel(/阶段名称/).fill(phaseAName)
+  await phaseACard.getByLabel(/阶段描述/).fill('阶段 A 描述')
+  await phaseACard.getByLabel(/预期成果/).fill('阶段 A 成果')
+  await phaseACard.getByLabel(/验收标准/).fill('阶段 A 验收标准')
+
+  await page.getByRole('button', { name: /添加阶段/ }).click()
+  const phaseBCard = page.locator('.phase-edit-card').nth(1)
+  await phaseBCard.getByLabel(/阶段名称/).fill(phaseBName)
+  await phaseBCard.getByLabel(/阶段描述/).fill('阶段 B 描述')
+  await phaseBCard.getByLabel(/预期成果/).fill('阶段 B 成果')
+  await phaseBCard.getByLabel(/验收标准/).fill('阶段 B 验收标准')
+
+  await page.getByRole('button', { name: /添加任务/ }).click()
+  const taskACard = page.locator('.task-edit-card').nth(0)
+  await taskACard.getByLabel(/任务名称/).fill(taskAName)
+  await taskACard.getByLabel(/任务内容/).fill('归属阶段 A 的任务。')
+  await taskACard.getByLabel(/整体完成标准/).fill('完成阶段 A 任务')
+  await taskACard.getByLabel(/30% · 最小有效执行/).fill('完成 30%')
+  await taskACard.getByLabel(/60% · 正常执行/).fill('完成 60%')
+  await taskACard.getByLabel(/100% · 超额执行/).fill('完成 100%')
+  const taskAPhaseSelect = taskACard.getByLabel(/所属阶段/)
+  const phaseAOptionValue = await taskAPhaseSelect.locator('option', { hasText: phaseAName }).getAttribute('value')
+  await taskAPhaseSelect.selectOption(phaseAOptionValue!)
+
+  await page.getByRole('button', { name: /添加任务/ }).click()
+  const taskUnphasedCard = page.locator('.task-edit-card').nth(1)
+  await taskUnphasedCard.getByLabel(/任务名称/).fill(taskUnphased)
+  await taskUnphasedCard.getByLabel(/任务内容/).fill('不归属任何阶段的任务。')
+  await taskUnphasedCard.getByLabel(/整体完成标准/).fill('完成无阶段任务')
+  await taskUnphasedCard.getByLabel(/30% · 最小有效执行/).fill('完成 30%')
+  await taskUnphasedCard.getByLabel(/60% · 正常执行/).fill('完成 60%')
+  await taskUnphasedCard.getByLabel(/100% · 超额执行/).fill('完成 100%')
+  await taskUnphasedCard.getByLabel(/所属阶段/).selectOption({ label: '无阶段（直接属于 Goal）' })
+
+  await page.getByRole('button', { name: /^保存草稿$/ }).click()
+  await expect(page.getByText(/草稿已保存/).first()).toBeVisible()
+  await page.getByRole('button', { name: /校验计划/ }).click()
+  await expect(page.getByText('校验通过').first()).toBeVisible()
+  await page.getByRole('button', { name: /审阅并正式提交/ }).click()
+
+  const commitDialog = page.getByRole('dialog', { name: /正式提交新的计划版本/ })
+  await expect(commitDialog).toBeVisible()
+  await commitDialog.getByLabel(/变更理由/).fill('建立两个阶段、一个阶段任务和一个无阶段任务')
+  await commitDialog.getByRole('button', { name: /正式提交 V2/ }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+$/)
+
+  const structureTab = page.getByRole('tab', { name: /阶段与任务/ })
+  await structureTab.click()
+  await expect(structureTab).toContainText('2 阶段 · 2 任务')
+  await expect(page.getByRole('tab', { name: /行动与反馈/ })).toContainText('最近')
+
+  const phaseNodes = page.locator('[data-testid="phase-node"]')
+  await expect(phaseNodes).toHaveCount(2)
+  const phaseANode = phaseNodes.filter({ hasText: phaseAName })
+  const phaseBNode = phaseNodes.filter({ hasText: phaseBName })
+  await expect(phaseANode.locator('[data-testid="task-node"]')).toHaveCount(1)
+  await expect(phaseANode.getByRole('link', { name: taskAName, exact: true })).toBeVisible()
+  await expect(phaseANode.getByText('所属阶段：' + phaseAName, { exact: true })).toBeVisible()
+  await expect(phaseBNode.getByText('该阶段还没有任务。').first()).toBeVisible()
+  await expect(phaseBNode.getByRole('button', { name: '开始阶段' })).toBeVisible()
+
+  const unphasedGroup = page.locator('[data-testid="unphased-group"]')
+  await expect(unphasedGroup).toContainText('无阶段任务')
+  await expect(unphasedGroup).toContainText('这些任务直接归属于目标，不属于任何阶段。')
+  await expect(unphasedGroup.getByRole('link', { name: taskUnphased, exact: true })).toBeVisible()
+  const unphasedTaskNode = unphasedGroup.locator('[data-testid="task-node"]').filter({ hasText: taskUnphased })
+  await expect(unphasedTaskNode.getByText('所属阶段：无阶段', { exact: true })).toBeVisible()
+  await expect(page.locator('[data-testid="orphan-group"]')).toHaveCount(0)
+
+  await expect(page.getByText('按正式阶段顺序展示，不表示显式依赖关系。')).toBeVisible()
+  await expect(page.getByText('同一阶段内的任务并行推进，不表示先后顺序。')).toBeVisible()
+
+  const togglePhaseA = phaseANode.getByRole('button', { name: `折叠阶段：${phaseAName}` })
+  await expect(togglePhaseA).toHaveAttribute('aria-expanded', 'true')
+  const panelId = await togglePhaseA.getAttribute('aria-controls')
+  expect(panelId).toBeTruthy()
+  await togglePhaseA.click()
+  await expect(phaseANode.getByRole('button', { name: `展开阶段：${phaseAName}` })).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator(`#${panelId}`)).toBeHidden()
+  await expect(phaseANode.getByRole('button', { name: '开始阶段' })).toBeVisible()
+  await phaseANode.getByRole('button', { name: `展开阶段：${phaseAName}` }).click()
+  await expect(phaseANode.getByRole('link', { name: taskAName, exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '折叠全部', exact: true }).click()
+  await expect(page.getByRole('button', { name: `展开阶段：${phaseAName}` })).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByRole('button', { name: `展开阶段：${phaseBName}` })).toHaveAttribute('aria-expanded', 'false')
+  await page.getByRole('button', { name: '展开全部', exact: true }).click()
+  await expect(page.getByRole('button', { name: `折叠阶段：${phaseAName}` })).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByRole('button', { name: `折叠阶段：${phaseBName}` })).toHaveAttribute('aria-expanded', 'true')
+
+  const phaseLink = phaseANode.getByRole('link', { name: phaseAName, exact: true })
+  expect(await phaseLink.getAttribute('href')).toMatch(/^\/goals\/[^/]+\/phases\/[^/]+$/)
+  await phaseLink.click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+\/phases\/[^/]+$/)
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(phaseAName)
+
+  await page.goBack()
+  await page.getByRole('tab', { name: /阶段与任务/ }).click()
+  const taskLink = page.getByRole('link', { name: taskAName, exact: true })
+  expect(await taskLink.getAttribute('href')).toMatch(/^\/tasks\/[^/]+$/)
+  await taskLink.click()
+  await expect(page).toHaveURL(/\/tasks\/[^/]+$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(taskAName)
+
+  await page.goBack()
+  await page.getByRole('tab', { name: /阶段与任务/ }).click()
+  await page.locator('[data-testid="phase-node"]').filter({ hasText: phaseAName }).getByRole('link', { name: phaseAName, exact: true }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+\/phases\/[^/]+$/)
+  await page.getByRole('button', { name: '软删除阶段' }).click()
+  await page.getByRole('dialog', { name: '软删除这个阶段？' }).getByRole('button', { name: '软删除阶段' }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+$/)
+
+  await page.getByRole('tab', { name: /阶段与任务/ }).click()
+  await expect(page.locator('[data-testid="phase-node"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="phase-node"]')).toContainText(phaseBName)
+  const orphanGroup = page.locator('[data-testid="orphan-group"]')
+  await expect(orphanGroup).toContainText('未归入当前阶段的任务')
+  await expect(orphanGroup).toContainText('这些任务引用的所属阶段已不在当前有效阶段列表中，可能已被移出、取消或软删除。')
+  await expect(orphanGroup.getByRole('link', { name: taskAName, exact: true })).toBeVisible()
+  const orphanTaskNode = orphanGroup.locator('[data-testid="task-node"]').filter({ hasText: taskAName })
+  await expect(orphanTaskNode.getByText(`原所属阶段：${phaseAName}`, { exact: true })).toBeVisible()
+  await expect(orphanTaskNode).not.toContainText(`所属阶段：原所属阶段：${phaseAName}`)
+  await expect(orphanGroup).not.toContainText('所属阶段：原所属阶段：')
+  await expect(page.locator('[data-testid="unphased-group"]').getByRole('link', { name: taskUnphased, exact: true })).toBeVisible()
+
+  const goalHeader = page.locator('.goal-header')
+  await expect(goalHeader.getByRole('link', { name: /编辑 Working Plan/ })).toBeVisible()
+  await expect(goalHeader.getByRole('link', { name: /审查整个 WorkPlan/ })).toBeVisible()
+  await expect(goalHeader.getByRole('link', { name: /AI 辅助/ })).toBeVisible()
+  await expect(goalHeader.getByRole('link', { name: /版本历史/ })).toBeVisible()
+  await page.locator('.goal-more-actions summary').click()
+  await expect(page.getByRole('button', { name: '暂停目标' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '终止目标' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /软删除目标/ })).toBeVisible()
+  await page.locator('.goal-more-actions summary').click()
+
+  for (const width of [375, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect
+      .poll(async () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
+      .toBe(true)
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect
+    .poll(async () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
+    .toBe(true)
+  const mobileToggle = page.getByRole('button', { name: `折叠阶段：${phaseBName}` })
+  const mobileToggleBox = await mobileToggle.boundingBox()
+  expect(mobileToggleBox?.height ?? 0).toBeGreaterThanOrEqual(44)
+
+  await breadcrumb.getByRole('link', { name: '目标', exact: true }).click()
+  await expect(page).toHaveURL(/\/goals$/)
 })
 
 test('移动端信息架构：六项一级导航可用、页面不产生横向滚动', async ({ page }) => {
