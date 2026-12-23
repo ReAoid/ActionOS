@@ -46,7 +46,7 @@ defineEmits<{
               {{ pendingRecordsError ? '—' : pendingRecordsLoading ? '…' : pendingRecordsTotal ?? '—' }}
             </span>
           </h2>
-          <p class="section-kicker">仅统计记录日期为今天的 PENDING 记录，首屏最多展示 5 条。</p>
+          <p class="section-kicker">统计全部 PENDING 执行记录（不按记录日期过滤，按记录日期倒序），首屏最多展示 5 条。</p>
         </div>
         <RouterLink :to="routes.records()" class="text-link">
           全部记录<ArrowRight :size="15" aria-hidden="true" />
@@ -65,7 +65,7 @@ defineEmits<{
       <div v-else-if="pendingRecords.length === 0" class="attention-empty">
         <span class="empty-icon" aria-hidden="true"><ClipboardList :size="19" /></span>
         <div>
-          <strong>今天没有待确认的执行记录</strong>
+          <strong>当前没有待确认的执行记录</strong>
           <p>待确认记录不会随时间自动变成未执行，也不会被系统自动判定。</p>
         </div>
       </div>

@@ -823,4 +823,111 @@ describe('TaskDetailView 关联导航与操作条件', () => {
     expect(links[0]!.text()).toBe('record-42')
     expect(wrapper.text()).toContain('未关联记录的反馈')
   })
+
+  it('F21: 面包屑展示 任务中心→目标→阶段→当前任务，并保留返回任务列表链接', async () => {
+    installMock(defaultHandlers())
+    const { wrapper } = await mountView()
+
+    const breadcrumb = wrapper.get('[data-testid="task-breadcrumb"]')
+    expect(breadcrumb.element.tagName).toBe('NAV')
+    expect(breadcrumb.findAll('li').map((item) => item.text().replace(/\s+/g, ''))).toEqual([
+      '任务中心',
+      '学习目标',
+      '基础阶段',
+      '每日阅读',
+    ])
+    expect(breadcrumb.findAll('a').map((link) => [link.text(), link.attributes('href')])).toEqual([
+      ['任务中心', '/tasks'],
+      ['学习目标', '/goals/goal-1'],
+      ['基础阶段', '/goals/goal-1/phases/phase-1'],
+    ])
+    const current = breadcrumb.get('[aria-current="page"]')
+    expect(current.text()).toBe('每日阅读')
+    expect(current.element.tagName).toBe('SPAN')
+    expect(wrapper.get('a.back-link').attributes('href')).toBe('/tasks')
+    expect(wrapper.get('a.back-link').text()).toContain('返回任务列表')
+  })
+
+  it('F22: 无阶段任务的面包屑不虚构阶段段', async () => {
+    installMock(defaultHandlers(makeTaskDetail({ phaseId: null, phase: null })))
+    const { wrapper } = await mountView()
+
+    const breadcrumb = wrapper.get('[data-testid="task-breadcrumb"]')
+    expect(breadcrumb.findAll('li').map((item) => item.text().replace(/\s+/g, ''))).toEqual([
+      '任务中心',
+      '学习目标',
+      '每日阅读',
+    ])
+    expect(breadcrumb.findAll('a').map((link) => link.attributes('href'))).toEqual([
+      '/tasks',
+      '/goals/goal-1',
+    ])
+    expect(breadcrumb.text()).not.toContain('阶段')
+    expect(breadcrumb.find('a[href*="/phases/"]').exists()).toBe(false)
+    expect(breadcrumb.get('[aria-current="page"]').text()).toBe('每日阅读')
+  })
+
+  it('F23: 目标已删除时面包屑中的目标与阶段降级为无链接文本并保留名称', async () => {
+    const task = makeTaskDetail({
+      goal: makeGoal({ deletedAt: '2026-12-21T00:00:00.000Z' }),
+    })
+    installMock(defaultHandlers(task))
+    const { wrapper } = await mountView()
+
+    const breadcrumb = wrapper.get('[data-testid="task-breadcrumb"]')
+    expect(breadcrumb.findAll('li').map((item) => item.text().replace(/\s+/g, ''))).toEqual([
+      '任务中心',
+      '学习目标',
+      '基础阶段',
+      '每日阅读',
+    ])
+    expect(breadcrumb.findAll('a').map((link) => link.attributes('href'))).toEqual(['/tasks'])
+    const unavailable = breadcrumb.findAll('.breadcrumb-unavailable')
+    expect(unavailable.map((item) => item.text())).toEqual(['学习目标', '基础阶段'])
+    expect(unavailable.every((item) => item.attributes('aria-current') === undefined)).toBe(true)
+    expect(breadcrumb.get('[aria-current="page"]').text()).toBe('每日阅读')
+  })
+
+  it('F24: 阶段已删除时仅阶段面包屑降级为无链接文本，目标仍可点击', async () => {
+    const task = makeTaskDetail({
+      phase: makePhase({ deletedAt: '2026-12-21T00:00:00.000Z' }),
+    })
+    installMock(defaultHandlers(task))
+    const { wrapper } = await mountView()
+
+    const breadcrumb = wrapper.get('[data-testid="task-breadcrumb"]')
+    expect(breadcrumb.findAll('a').map((link) => [link.text(), link.attributes('href')])).toEqual([
+      ['任务中心', '/tasks'],
+      ['学习目标', '/goals/goal-1'],
+    ])
+    expect(breadcrumb.get('.breadcrumb-unavailable').text()).toBe('基础阶段')
+    expect(breadcrumb.find('a[href="/goals/goal-1/phases/phase-1"]').exists()).toBe(false)
+    expect(breadcrumb.get('[aria-current="page"]').text()).toBe('每日阅读')
+  })
+
+  it('F25: 任务详情加载中或加载失败时不渲染面包屑，避免伪造父级数据', async () => {
+    const detailDeferred = deferred<ApiResult<TaskDetail>>()
+    installMock({
+      ...defaultHandlers(),
+      detail: () => detailDeferred.promise,
+    })
+    const { wrapper } = await mountView()
+    expect(wrapper.find('[data-testid="task-breadcrumb"]').exists()).toBe(false)
+
+    detailDeferred.resolve(ok(makeTaskDetail()))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="task-breadcrumb"]').text()).toContain('每日阅读')
+    wrapper.unmount()
+
+    installMock({
+      ...defaultHandlers(),
+      detail: () => {
+        throw new Error('任务详情不可用')
+      },
+    })
+    const failed = await mountView()
+    expect(failed.wrapper.text()).toContain('任务详情不可用')
+    expect(failed.wrapper.find('[data-testid="task-breadcrumb"]').exists()).toBe(false)
+    expect(failed.wrapper.find('a[href="/goals/goal-1"]').exists()).toBe(false)
+  })
 })

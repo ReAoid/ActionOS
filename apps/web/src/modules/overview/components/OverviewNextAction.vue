@@ -129,6 +129,15 @@ const plannedLabel = computed(() => {
         >
           <X :size="16" aria-hidden="true" />忽略推荐
         </button>
+        <button
+          v-if="ignoredCount > 0"
+          type="button"
+          class="btn btn-ghost next-restore"
+          data-testid="restore-ignored"
+          @click="emit('restoreIgnored')"
+        >
+          <RotateCcw :size="16" aria-hidden="true" />恢复已忽略（{{ ignoredCount }}）
+        </button>
         <RouterLink :to="routes.tasks()" class="btn btn-ghost next-manual" data-testid="choose-other-task">
           <ListChecks :size="16" aria-hidden="true" />手动选择其他任务
         </RouterLink>
@@ -142,7 +151,12 @@ const plannedLabel = computed(() => {
         <h3>已忽略当前推荐</h3>
         <p>你已暂时忽略 {{ ignoredCount }} 个推荐任务。可以手动选择其他任务，或恢复已忽略的推荐。</p>
         <div class="cluster next-empty-actions">
-          <button type="button" class="btn btn-secondary" @click="emit('restoreIgnored')">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-testid="restore-ignored"
+            @click="emit('restoreIgnored')"
+          >
             <RotateCcw :size="16" aria-hidden="true" />恢复已忽略
           </button>
           <RouterLink :to="routes.tasks()" class="btn btn-primary">
@@ -349,17 +363,20 @@ const plannedLabel = computed(() => {
 
 .next-accept,
 .next-ignore,
+.next-restore,
 .next-manual {
   width: 100%;
   white-space: normal;
   text-align: center;
 }
 
-.next-manual {
+.next-manual,
+.next-restore {
   color: #d7f0ea;
 }
 
-.next-manual:hover {
+.next-manual:hover,
+.next-restore:hover {
   background: rgba(255, 255, 255, 0.1);
 }
 

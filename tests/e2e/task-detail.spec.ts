@@ -263,6 +263,18 @@ test('任务详情场景一：查看基本信息、执行记录分页与反馈�
 
   await gotoTaskDetail(page, task.id, title)
 
+  const breadcrumb = page.getByRole('navigation', { name: '面包屑导航' })
+  await expect(breadcrumb.getByRole('link', { name: '任务中心', exact: true })).toHaveAttribute('href', '/tasks')
+  await expect(breadcrumb.getByRole('link', { name: `详情分页目标 ${stamp}`, exact: true })).toHaveAttribute(
+    'href',
+    `/goals/${goal.goalId}`,
+  )
+  await expect(breadcrumb.getByRole('link', { name: `详情分页阶段 ${stamp}`, exact: true })).toHaveAttribute(
+    'href',
+    `/goals/${goal.goalId}/phases/${goal.phases[0]!.id}`,
+  )
+  await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText(title)
+
   expect(
     apiRequests.some((url) => url.includes(`/api/v1/tasks/${task.id}?includeHistory=false`)),
   ).toBe(true)
@@ -447,6 +459,10 @@ test('任务详情场景五：目标或阶段软删除后关联导航降级', as
   await softDeleteGoal(request, goalDeleted.goalId)
 
   await gotoTaskDetail(page, taskWithDeletedGoal.id, goalDeletedTitle)
+  const deletedGoalBreadcrumb = page.getByRole('navigation', { name: '面包屑导航' })
+  await expect(deletedGoalBreadcrumb.locator('.breadcrumb-unavailable').filter({ hasText: `已删除目标 ${stamp}` })).toHaveCount(1)
+  await expect(deletedGoalBreadcrumb.locator('.breadcrumb-unavailable').filter({ hasText: `已删除目标阶段 ${stamp}` })).toHaveCount(1)
+  await expect(deletedGoalBreadcrumb.locator('[aria-current="page"]')).toHaveText(goalDeletedTitle)
   await expect(page.locator(`a[href="/goals/${goalDeleted.goalId}"]`)).toHaveCount(0)
   await expect(page.locator(`a[href="/goals/${goalDeleted.goalId}/plan"]`)).toHaveCount(0)
   await expect(
@@ -468,6 +484,12 @@ test('任务详情场景五：目标或阶段软删除后关联导航降级', as
   await softDeletePhase(request, phaseId)
 
   await gotoTaskDetail(page, taskWithDeletedPhase.id, phaseDeletedTitle)
+  const deletedPhaseBreadcrumb = page.getByRole('navigation', { name: '面包屑导航' })
+  await expect(deletedPhaseBreadcrumb.getByRole('link', { name: `阶段删除目标 ${stamp}`, exact: true })).toHaveAttribute(
+    'href',
+    `/goals/${goalWithDeletedPhase.goalId}`,
+  )
+  await expect(deletedPhaseBreadcrumb.locator('.breadcrumb-unavailable').filter({ hasText: `已删除阶段 ${stamp}` })).toHaveCount(1)
   await expect(
     page.locator(`a[href="/goals/${goalWithDeletedPhase.goalId}/phases/${phaseId}"]`),
   ).toHaveCount(0)

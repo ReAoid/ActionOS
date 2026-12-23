@@ -54,6 +54,9 @@ test('完整行动闭环：创建目标 → 正式计划 → 安排 → 确认 �
 
   await page.getByRole('button', { name: /^保存草稿$/ }).click()
   await expect(page.getByText(/草稿已保存/).first()).toBeVisible()
+  await expect(page.locator('.diff-summary')).toContainText('新增')
+  await expect(page.locator('.diff-list')).toContainText('基础阶段')
+  await expect(page.locator('.diff-list')).toContainText(taskTitle)
   await page.getByRole('button', { name: /校验计划/ }).click()
   await expect(page.getByText('校验通过').first()).toBeVisible()
   await page.getByRole('button', { name: /审阅并正式提交/ }).click()
@@ -226,6 +229,9 @@ test('目标详情层级：Goal → Phase → Task、空阶段、无阶段任务
 
   const structureTab = page.getByRole('tab', { name: /阶段与任务/ })
   await structureTab.click()
+  await expect(page).toHaveURL(/[?&]tab=structure/)
+  await page.reload()
+  await expect(page.getByRole('tab', { name: /阶段与任务/ })).toHaveAttribute('aria-selected', 'true')
   await expect(structureTab).toContainText('2 阶段 · 2 任务')
   await expect(page.getByRole('tab', { name: /行动与反馈/ })).toContainText('—')
   await expect(page.getByRole('tab', { name: /行动与反馈/ })).not.toContainText('最近')
@@ -274,6 +280,12 @@ test('目标详情层级：Goal → Phase → Task、空阶段、无阶段任务
   await phaseLink.click()
   await expect(page).toHaveURL(/\/goals\/[^/]+\/phases\/[^/]+$/)
   await expect(page.getByRole('heading', { level: 1 })).toContainText(phaseAName)
+  await page.getByRole('button', { name: '开始阶段', exact: true }).click()
+  await expect(page.getByRole('button', { name: '暂停阶段', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '暂停阶段', exact: true }).click()
+  await expect(page.getByRole('button', { name: '恢复阶段', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '恢复阶段', exact: true }).click()
+  await expect(page.getByRole('button', { name: '暂停阶段', exact: true })).toBeVisible()
 
   await page.goBack()
   await page.getByRole('tab', { name: /阶段与任务/ }).click()
@@ -313,7 +325,22 @@ test('目标详情层级：Goal → Phase → Task、空阶段、无阶段任务
   await expect(page.getByRole('button', { name: '暂停目标' })).toBeVisible()
   await expect(page.getByRole('button', { name: '终止目标' })).toBeVisible()
   await expect(page.getByRole('button', { name: /软删除目标/ })).toBeVisible()
+  await page.getByRole('button', { name: '暂停目标', exact: true }).click()
+  await expect(goalHeader.getByRole('button', { name: '恢复目标', exact: true })).toBeVisible()
+  await goalHeader.getByRole('button', { name: '恢复目标', exact: true }).click()
+  await expect(goalHeader.getByRole('button', { name: '暂停目标', exact: true })).toBeVisible()
   await page.locator('.goal-more-actions summary').click()
+
+  await goalHeader.getByRole('link', { name: /AI 辅助/ }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+\/ai$/)
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(`AI 提示词与计划草稿「${goalTitle}」`)
+  await page.goBack()
+  await page.getByRole('tab', { name: /阶段与任务/ }).click()
+  await page.locator('.goal-header').getByRole('link', { name: /版本历史/ }).click()
+  await expect(page).toHaveURL(/\/goals\/[^/]+\/versions$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('一条线性的正式计划历史')
+  await page.goBack()
+  await page.getByRole('tab', { name: /阶段与任务/ }).click()
 
   for (const width of [375, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 })
@@ -367,6 +394,10 @@ test('总览入口与旧路由兼容：根路径进入真实总览页，一级�
   const settingsNav = page.getByRole('navigation', { name: '设置导航' })
   await expect(settingsNav.getByRole('link', { name: '设置' })).toBeVisible()
 
+  await page.goto('/overview/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('总览')
+  await expect(desktopNav.getByRole('link', { name: '总览' })).toHaveAttribute('aria-current', 'page')
+
   await page.goto('/today')
   await expect(page.getByRole('heading', { level: 1 })).toContainText('今天')
   await page.goto('/goals')
@@ -377,6 +408,13 @@ test('总览入口与旧路由兼容：根路径进入真实总览页，一级�
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('已经发生的行动，是事实。')
   await page.goto('/settings')
   await expect(page.getByRole('heading', { level: 1 })).toContainText('只保存在这台设备')
+
+  await page.goto('/overview/not-a-real-child-route')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('这条行动路径没有通向任何页面。')
+  await expect(desktopNav.getByRole('link', { name: '总览' })).not.toHaveAttribute('aria-current', 'page')
+  await page.goto('/today/not-a-real-child-route')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('这条行动路径没有通向任何页面。')
+  await expect(desktopNav.getByRole('link', { name: '今日', exact: true })).not.toHaveAttribute('aria-current', 'page')
 })
 
 test('侧边栏折叠：收起后保留图标与设置入口，刷新后保持状态', async ({ page }) => {
@@ -385,6 +423,9 @@ test('侧边栏折叠：收起后保留图标与设置入口，刷新后保持�
   const sidebar = page.locator('.sidebar')
   const toggle = page.getByRole('button', { name: '收起侧边栏' })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const toggleBox = await toggle.boundingBox()
+  expect(toggleBox?.width ?? 0).toBeGreaterThanOrEqual(44)
+  expect(toggleBox?.height ?? 0).toBeGreaterThanOrEqual(44)
 
   const expandedWidth = await sidebar.evaluate((el) => el.getBoundingClientRect().width)
   expect(expandedWidth).toBeGreaterThan(150)
@@ -463,9 +504,20 @@ for (const viewport of responsiveViewports) {
       expect(item.height).toBeGreaterThanOrEqual(44)
     }
 
-    await mobileNav.getByRole('link', { name: '目标' }).click()
-    await expect(page).toHaveURL(/\/goals$/)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+    const destinations = [
+      { name: '总览', url: /\/overview$/, heading: '总览' },
+      { name: '今日', url: /\/today$/, heading: '今天' },
+      { name: '目标', url: /\/goals$/, heading: '我的目标' },
+      { name: '任务', url: /\/tasks$/, heading: '任务中心' },
+      { name: '行动记录', url: /\/records$/, heading: '已经发生的行动，是事实。' },
+      { name: '设置', url: /\/settings$/, heading: '只保存在这台设备' },
+    ]
+    for (const destination of destinations) {
+      await mobileNav.getByRole('link', { name: destination.name, exact: true }).click()
+      await expect(page).toHaveURL(destination.url)
+      await expect(page.getByRole('heading', { level: 1 })).toContainText(destination.heading)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+    }
   })
 }
 

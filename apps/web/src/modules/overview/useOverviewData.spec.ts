@@ -259,7 +259,7 @@ describe('useOverviewData 首屏加载', () => {
       '/goals?status=ACTIVE&page=1&pageSize=200',
       '/goals?status=PENDING_ACCEPTANCE&page=1&pageSize=200',
       '/goals?status=ON_HOLD&page=1&pageSize=200',
-      `/execution-records?status=PENDING&recordDate=${today}&page=1&pageSize=5&sortBy=recordDate&sortOrder=desc`,
+      '/execution-records?status=PENDING&page=1&pageSize=5&sortBy=recordDate&sortOrder=desc',
       `/schedule?date=${today}`,
     ])
     expect(calls.some((path) => path.includes('/overview'))).toBe(false)
@@ -268,6 +268,8 @@ describe('useOverviewData 首屏加载', () => {
     expect(overview.summary.value.inProgressPhaseCount).toBe(2)
     expect(overview.summary.value.pendingAcceptancePhaseCount).toBe(1)
     expect(overview.summary.value.pendingRecordCount).toBe(8)
+    expect(overview.summary.value.pendingAcceptanceGoalCount).toBe(1)
+    expect(overview.summary.value.pendingItemCount).toBe(9)
     expect(overview.summary.value.todayBlockedCount).toBe(1)
     expect(overview.summary.value.loadedGoalCount).toBe(3)
     expect(overview.summary.value.goalTotalCount).toBe(14)
@@ -307,6 +309,8 @@ describe('useOverviewData 首屏加载', () => {
     expect(overview.pendingRecordsError.value).toContain('记录服务失败')
     expect(overview.summary.value.pendingRecordCount).toBeNull()
     expect(overview.summary.value.pendingRecordCount).not.toBe(0)
+    expect(overview.summary.value.pendingItemCount).toBeNull()
+    expect(overview.summary.value.pendingItemCount).not.toBe(0)
     expect(overview.summary.value.activeGoalCount).toBe(1)
     expect(overview.summary.value.todayBlockedCount).toBe(1)
     expect(overview.schedule.value?.items).toHaveLength(1)
@@ -317,10 +321,11 @@ describe('useOverviewData 首屏加载', () => {
     await overview.loadPendingRecords()
 
     expect(calls).toEqual([
-      `/execution-records?status=PENDING&recordDate=${today}&page=1&pageSize=5&sortBy=recordDate&sortOrder=desc`,
+      '/execution-records?status=PENDING&page=1&pageSize=5&sortBy=recordDate&sortOrder=desc',
     ])
     expect(overview.pendingRecordsError.value).toBe('')
     expect(overview.summary.value.pendingRecordCount).toBe(3)
+    expect(overview.summary.value.pendingItemCount).toBe(3)
     expect(overview.summary.value.activeGoalCount).toBe(1)
     expect(overview.schedule.value?.items).toHaveLength(1)
   })
@@ -452,6 +457,196 @@ describe('useOverviewData 目标阶段按需加载', () => {
 
     await overview.loadGoalPhases('g1')
     expect(calls.filter((path) => path === '/goals/g1/overview')).toHaveLength(1)
+  })
+})
+
+describe('useOverviewData 目标分页加载更多', () => {
+  function goalPage(ids: string[]): GoalListItem[] {
+    return ids.map((id) => makeGoal({ id, title: `目标 ${id}` }))
+  }
+
+  function mockGoalPages(options: {
+    page1: GoalListItem[]
+    page2: () => Promise<ApiResult<GoalListItem[]>> | ApiResult<GoalListItem[]>
+    total: number
+  }) {
+    return mockGet((path) => {
+      if (path.startsWith('/goals?')) {
+        const params = new URL(path, 'http://localhost').searchParams
+        if (params.get('status') === 'ACTIVE') {
+          const page = Number(params.get('page'))
+          if (page === 1) return apiResult(options.page1, { total: options.total, page: 1 })
+          return options.page2()
+        }
+        return apiResult([], { total: 0, page: 1 })
+      }
+      if (path.startsWith('/execution-records?')) return apiResult([], { total: 0, pageSize: 5 })
+      if (path.startsWith('/schedule?')) return apiResult(makeSchedule([]))
+      throw new Error(`unexpected request: ${path}`)
+    })
+  }
+
+  it('逐页 append 并按 id 去重，页码与 total 正确，且不请求单目标 overview', async () => {
+    const page1 = goalPage(Array.from({ length: 200 }, (_, index) => `g-${index}`))
+    const page2 = [
+      makeGoal({ id: 'g-0' }),
+      makeGoal({ id: 'g-1' }),
+      ...goalPage(Array.from({ length: 148 }, (_, index) => `g-${200 + index}`)),
+    ]
+    const { calls } = mockGoalPages({
+      page1,
+      page2: () => apiResult(page2, { total: 350, page: 2 }),
+      total: 350,
+    })
+
+    const overview = useOverviewData()
+    await overview.loadInitial()
+    expect(calls).toHaveLength(5)
+
+    const group = overview.goalGroups.ACTIVE
+    expect(group.page).toBe(1)
+    expect(group.total).toBe(350)
+    expect(group.totalPages).toBe(2)
+    expect(group.items).toHaveLength(200)
+
+    await overview.loadMoreGoalGroup('ACTIVE')
+
+    expect(calls[5]).toBe('/goals?status=ACTIVE&page=2&pageSize=200')
+    expect(group.items).toHaveLength(348)
+    expect(new Set(group.items.map((item) => item.id)).size).toBe(348)
+    expect(group.items.filter((item) => item.id === 'g-0')).toHaveLength(1)
+    expect(group.items.at(-1)!.id).toBe('g-347')
+    expect(group.page).toBe(2)
+    expect(group.total).toBe(350)
+    expect(group.totalPages).toBe(2)
+    expect(group.loadingMore).toBe(false)
+    expect(group.loadMoreError).toBe('')
+
+    // 已是最后一页时不再发出请求。
+    await overview.loadMoreGoalGroup('ACTIVE')
+    expect(calls).toHaveLength(6)
+    expect(calls.some((path) => path.includes('/overview'))).toBe(false)
+  })
+
+  it('加载更多失败保留已加载 items/total/page，且可重试补上后续页', async () => {
+    const page1 = goalPage(Array.from({ length: 200 }, (_, index) => `g-${index}`))
+    const page2 = goalPage(Array.from({ length: 50 }, (_, index) => `g-${200 + index}`))
+    let page2ShouldFail = true
+    const { calls } = mockGoalPages({
+      page1,
+      page2: () => {
+        if (page2ShouldFail) return Promise.reject(new Error('第二页加载失败'))
+        return apiResult(page2, { total: 350, page: 2 })
+      },
+      total: 350,
+    })
+
+    const overview = useOverviewData()
+    await overview.loadInitial()
+    await overview.loadMoreGoalGroup('ACTIVE')
+
+    const group = overview.goalGroups.ACTIVE
+    expect(group.items).toHaveLength(200)
+    expect(group.total).toBe(350)
+    expect(group.page).toBe(1)
+    expect(group.loadingMore).toBe(false)
+    expect(group.loadMoreError).toContain('第二页加载失败')
+    expect(group.error).toBe('')
+    expect(calls.filter((path) => path.includes('status=ACTIVE&page=2'))).toHaveLength(1)
+
+    page2ShouldFail = false
+    await overview.loadMoreGoalGroup('ACTIVE')
+
+    expect(group.items).toHaveLength(250)
+    expect(group.items.at(-1)!.id).toBe('g-249')
+    expect(group.page).toBe(2)
+    expect(group.total).toBe(350)
+    expect(group.loadMoreError).toBe('')
+    expect(calls.filter((path) => path.includes('status=ACTIVE&page=2'))).toHaveLength(2)
+  })
+
+  it('加载更多进行中不重复请求；重新加载期间返回的过期响应不会覆盖新数据', async () => {
+    const page1 = goalPage(Array.from({ length: 200 }, (_, index) => `g-${index}`))
+    const stalePage2 = deferred<ApiResult<GoalListItem[]>>()
+    const freshPage1 = deferred<ApiResult<GoalListItem[]>>()
+    let activePage1Calls = 0
+    mockGet((path) => {
+      if (path.startsWith('/goals?')) {
+        const params = new URL(path, 'http://localhost').searchParams
+        if (params.get('status') === 'ACTIVE') {
+          const page = Number(params.get('page'))
+          if (page === 2) return stalePage2.promise
+          activePage1Calls += 1
+          if (activePage1Calls === 1) return apiResult(page1, { total: 350, page: 1 })
+          return freshPage1.promise
+        }
+        return apiResult([], { total: 0, page: 1 })
+      }
+      if (path.startsWith('/execution-records?')) return apiResult([], { total: 0, pageSize: 5 })
+      if (path.startsWith('/schedule?')) return apiResult(makeSchedule([]))
+      throw new Error(`unexpected request: ${path}`)
+    })
+
+    const overview = useOverviewData()
+    await overview.loadInitial()
+
+    const firstMore = overview.loadMoreGoalGroup('ACTIVE')
+    const duplicateMore = overview.loadMoreGoalGroup('ACTIVE')
+    await duplicateMore
+    expect(overview.goalGroups.ACTIVE.loadingMore).toBe(true)
+
+    const reload = overview.loadGoalGroup('ACTIVE')
+    expect(overview.goalGroups.ACTIVE.page).toBe(1)
+    freshPage1.resolve(apiResult(goalPage(['fresh']), { total: 1, page: 1 }))
+    await reload
+
+    // 旧的第 2 页响应晚到，不能把刷新后的第 1 页数据追加上去。
+    stalePage2.resolve(apiResult(page1, { total: 350, page: 2 }))
+    await firstMore
+
+    const group = overview.goalGroups.ACTIVE
+    expect(group.items.map((item) => item.id)).toEqual(['fresh'])
+    expect(group.page).toBe(1)
+    expect(group.total).toBe(1)
+    expect(group.totalPages).toBe(1)
+    expect(group.loadingMore).toBe(false)
+  })
+
+  it('重新 loadGoalGroup 与 refresh 会回到第一页并替换已加载多页的数据', async () => {
+    const page1 = goalPage(Array.from({ length: 200 }, (_, index) => `g-${index}`))
+    const page2 = goalPage(Array.from({ length: 20 }, (_, index) => `g-${200 + index}`))
+    const { calls } = mockGoalPages({
+      page1,
+      page2: () => apiResult(page2, { total: 220, page: 2 }),
+      total: 220,
+    })
+
+    const overview = useOverviewData()
+    await overview.loadInitial()
+    await overview.loadMoreGoalGroup('ACTIVE')
+    expect(overview.goalGroups.ACTIVE.page).toBe(2)
+    expect(overview.goalGroups.ACTIVE.items).toHaveLength(220)
+
+    calls.length = 0
+    await overview.loadGoalGroup('ACTIVE')
+    expect(calls).toEqual(['/goals?status=ACTIVE&page=1&pageSize=200'])
+    expect(overview.goalGroups.ACTIVE.page).toBe(1)
+    expect(overview.goalGroups.ACTIVE.items).toHaveLength(200)
+    expect(overview.goalGroups.ACTIVE.total).toBe(220)
+
+    await overview.loadMoreGoalGroup('ACTIVE')
+    expect(overview.goalGroups.ACTIVE.page).toBe(2)
+    calls.length = 0
+    await overview.refreshAll()
+    expect(calls).toEqual([
+      '/goals?status=ACTIVE&page=1&pageSize=200',
+      '/goals?status=PENDING_ACCEPTANCE&page=1&pageSize=200',
+      '/goals?status=ON_HOLD&page=1&pageSize=200',
+      '/execution-records?status=PENDING&page=1&pageSize=5&sortBy=recordDate&sortOrder=desc',
+      `/schedule?date=${today}`,
+    ])
+    expect(overview.goalGroups.ACTIVE.page).toBe(1)
+    expect(overview.goalGroups.ACTIVE.items).toHaveLength(200)
   })
 })
 

@@ -23,12 +23,13 @@ const visibleItems = computed(() => props.items.filter((item) => item.label.trim
   <nav v-if="visibleItems.length" class="context-breadcrumb" :aria-label="ariaLabel">
     <ol class="breadcrumb-list">
       <li v-for="(item, index) in visibleItems" :key="`${index}-${item.label}`" class="breadcrumb-item">
-        <RouterLink v-if="item.to && index < visibleItems.length - 1" :to="item.to" class="breadcrumb-link">
-          {{ item.label }}
-        </RouterLink>
-        <span v-else class="breadcrumb-current" :aria-current="index === visibleItems.length - 1 ? 'page' : undefined">
-          {{ item.label }}
-        </span>
+        <template v-if="index < visibleItems.length - 1">
+          <RouterLink v-if="item.to" :to="item.to" class="breadcrumb-link">
+            {{ item.label }}
+          </RouterLink>
+          <span v-else class="breadcrumb-unavailable">{{ item.label }}</span>
+        </template>
+        <span v-else class="breadcrumb-current" aria-current="page">{{ item.label }}</span>
         <ChevronRight
           v-if="index < visibleItems.length - 1"
           :size="14"
@@ -74,6 +75,12 @@ const visibleItems = computed(() => props.items.filter((item) => item.label.trim
 .breadcrumb-current {
   color: var(--color-primary-dark);
   font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.breadcrumb-unavailable {
+  color: var(--color-muted-foreground);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 

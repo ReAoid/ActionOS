@@ -138,6 +138,8 @@ describe('Overview 统计口径', () => {
 
     expect(summary.activeGoalCount).toBe(12)
     expect(summary.pendingRecordCount).toBe(9)
+    expect(summary.pendingAcceptanceGoalCount).toBe(0)
+    expect(summary.pendingItemCount).toBe(9)
     expect(summary.loadedGoalCount).toBe(1)
     expect(summary.goalTotalCount).toBe(12)
     expect(summary.goalScopePartial).toBe(true)
@@ -176,6 +178,8 @@ describe('Overview 统计口径', () => {
     // 仅已加载的 g1/g2 参与阶段统计，g3/g4 不在加载集合中。
     expect(summary.inProgressPhaseCount).toBe(2)
     expect(summary.pendingAcceptancePhaseCount).toBe(0)
+    expect(summary.pendingAcceptanceGoalCount).toBe(0)
+    expect(summary.pendingItemCount).toBe(0)
     expect(summary.loadedGoalCount).toBe(2)
 
     const entries = getPendingAcceptancePhaseEntries(goals)
@@ -203,6 +207,8 @@ describe('Overview 统计口径', () => {
     expect(summary.inProgressPhaseCount).toBeNull()
     expect(summary.pendingAcceptancePhaseCount).toBeNull()
     expect(summary.pendingRecordCount).toBeNull()
+    expect(summary.pendingAcceptanceGoalCount).toBeNull()
+    expect(summary.pendingItemCount).toBeNull()
     expect(summary.todayBlockedCount).toBeNull()
     expect(summary.activeGoalCount).toBe(1)
     expect(summary.goalScopePartial).toBe(false)
@@ -236,6 +242,64 @@ describe('Overview 统计口径', () => {
       today: '2026-12-22',
     })
     expect(summary.todayBlockedCount).toBe(1)
+    expect(summary.pendingItemCount).toBe(0)
+  })
+
+  it('待处理事项汇总全部 PENDING 记录 total 与待验收目标 total，任一来源不可用则整体不可用', () => {
+    const input = (overrides: {
+      pendingRecordsTotal?: number | null
+      pendingRecordsLoading?: boolean
+      pendingRecordsError?: string
+      pendingAcceptance?: Partial<GoalGroupSummaryInput>
+    } = {}) => ({
+      goalGroups: {
+        ACTIVE: group(),
+        PENDING_ACCEPTANCE: group({
+          items: [
+            makeGoal({
+              id: 'g-acceptance',
+              status: 'PENDING_ACCEPTANCE',
+              currentPhase: { id: 'p-acceptance', name: '验收阶段', sequence: 1, status: 'PENDING_ACCEPTANCE' },
+            }),
+          ],
+          total: 3,
+          ...overrides.pendingAcceptance,
+        }),
+        ON_HOLD: group(),
+      },
+      pendingRecordsTotal:
+        'pendingRecordsTotal' in overrides ? (overrides.pendingRecordsTotal ?? null) : 5,
+      pendingRecordsLoading: overrides.pendingRecordsLoading ?? false,
+      pendingRecordsError: overrides.pendingRecordsError ?? '',
+      schedule: makeSchedule([]),
+      scheduleLoading: false,
+      scheduleError: '',
+      today: '2026-12-22',
+    })
+
+    const ready = deriveOverviewSummary(input())
+    expect(ready.pendingRecordCount).toBe(5)
+    expect(ready.pendingAcceptanceGoalCount).toBe(3)
+    expect(ready.pendingItemCount).toBe(8)
+
+    // 两个来源都是真实 0 时，合计是 0 而不是不可用。
+    const zero = deriveOverviewSummary(
+      input({ pendingRecordsTotal: 0, pendingAcceptance: { total: 0 } }),
+    )
+    expect(zero.pendingItemCount).toBe(0)
+
+    expect(deriveOverviewSummary(input({ pendingRecordsLoading: true })).pendingItemCount).toBeNull()
+    expect(deriveOverviewSummary(input({ pendingRecordsError: '记录失败' })).pendingItemCount).toBeNull()
+    expect(deriveOverviewSummary(input({ pendingRecordsTotal: null })).pendingItemCount).toBeNull()
+    expect(
+      deriveOverviewSummary(input({ pendingAcceptance: { loading: true, total: null } })).pendingItemCount,
+    ).toBeNull()
+    expect(
+      deriveOverviewSummary(input({ pendingAcceptance: { error: '目标失败', total: null } })).pendingItemCount,
+    ).toBeNull()
+    expect(
+      deriveOverviewSummary(input({ pendingAcceptance: { total: null } })).pendingItemCount,
+    ).toBeNull()
   })
 })
 

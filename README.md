@@ -18,8 +18,8 @@ ActionOS 是一个**本地优先、单用户、离线可用**的个人行动管�
 - **WorkPlan 全量审阅可视化**：点击「审查整个 WorkPlan」进入只读审阅页（`/goals/:goalId/review`）：纵向展示 Goal → Phase → Task 归属并可展开 / 折叠、缩放 / 适应宽度 / 滚动；仅按 `taskDependencies` 绘制真实依赖箭头；支持生成只读 AI 审查提示词并导入 `WORKPLAN_REVIEW` 审查结果，把问题标记在对应节点上，点击可查看审查依据与修改建议。只读模式不提供计划编辑入口。
 - **Settings**：IANA 业务时区、只读数据目录与应用信息。
 - **Backup**：SQLite WAL 一致性备份、SHA-256 校验、完整性/外键/Schema 校验、上传校验、安全恢复、恢复前自动安全备份。
-- **前端**：Vue 3 + Pinia + Vue Router 中文界面，今日、目标、阶段、任务、行动记录、记录详情、Working Plan、版本历史、AI 计划辅助、设置；桌面与移动端导航。
-- **测试**：71 个后端单元 / 集成 / API 测试 + 7 个前端组件与工具测试 + 6 个真实浏览器端到端流程。
+- **前端**：Vue 3 + Pinia + Vue Router 中文界面，总览、今日、目标、阶段、任务、行动记录、记录详情、Working Plan、版本历史、AI 计划辅助、设置；统一上下文导航与层级展示，支持桌面、平板和手机布局。
+- **测试**：110 个后端单元 / 集成 / API 测试 + 345 个前端组件与工具测试 + 62 个真实浏览器端到端流程（含分页边界与响应式检查）。
 
 不在当前范围内、因此没有提前实现：AI 第二阶段（应用内 LLM API 调用 / Provider Adapter）与分析型 AI 操作（执行分析、验收辅助等）、RecurrenceRule、独立 Environment 管理、InboxItem、复杂分析、时间轴 / 完整日历、Electron / Tauri、多用户、云同步。
 

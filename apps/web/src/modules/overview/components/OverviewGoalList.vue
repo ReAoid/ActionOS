@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Flag,
   Layers,
+  LoaderCircle,
   RotateCcw,
   Target,
 } from 'lucide-vue-next'
@@ -33,6 +34,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   toggle: [goalId: string]
   retryGroup: [status: GoalGroupKey]
+  loadMoreGroup: [status: GoalGroupKey]
   retryPhases: [goalId: string]
 }>()
 
@@ -44,13 +46,35 @@ function sortedPhases(data: GoalOverview) {
   return [...data.phases].sort((a, b) => a.sequence - b.sequence)
 }
 
+function groupTotalPages(group: GoalGroupState): number | null {
+  if (group.totalPages !== null) return group.totalPages
+  if (group.total === null) return null
+  return Math.max(1, Math.ceil(group.total / group.pageSize))
+}
+
+function hasMore(group: GoalGroupState): boolean {
+  if (group.total === null) return false
+  const totalPages = groupTotalPages(group)
+  return totalPages !== null && group.page < totalPages
+}
+
+function remainingCount(group: GoalGroupState): number {
+  if (group.total === null) return 0
+  return Math.max(0, group.total - group.items.length)
+}
+
 function groupRangeLabel(group: GoalGroupState): string {
   if (group.error) return '数据不可用'
   if (group.loading && group.items.length === 0) return '正在加载'
+  if (group.loading && group.items.length > 0) return '正在刷新…'
   const loaded = group.items.length
-  if (group.total === null) return `已加载 ${loaded} 个`
-  if (group.total > loaded) return `已加载 ${loaded} / 共 ${group.total} 个`
-  return `已加载 ${loaded} 个`
+  if (group.total === null) return `已加载 ${loaded} 个（第 ${group.page} 页）`
+  const totalPages = groupTotalPages(group)
+  if (totalPages !== null && totalPages > 1) {
+    const loadedRange = group.page === 1 ? '1' : `1–${group.page}`
+    return `已加载第 ${loadedRange} 页，共 ${totalPages} 页 · ${loaded} / ${group.total} 个`
+  }
+  return `已加载 ${loaded} / 共 ${group.total} 个`
 }
 </script>
 
@@ -101,7 +125,7 @@ function groupRangeLabel(group: GoalGroupState): string {
         <p v-else-if="goalGroups[status].items.length === 0" class="group-empty">
           {{ GOAL_GROUP_META[status].emptyText }}
         </p>
-        <div v-else class="goal-grid">
+        <div v-else :id="`goal-grid-${status}`" class="goal-grid">
           <article
             v-for="goal in goalGroups[status].items"
             :key="goal.id"
@@ -204,6 +228,53 @@ function groupRangeLabel(group: GoalGroupState): string {
             </div>
           </article>
         </div>
+
+        <div
+          v-if="
+            !goalGroups[status].error &&
+            (goalGroups[status].loadMoreError ||
+              (hasMore(goalGroups[status]) && !goalGroups[status].loading))
+          "
+          class="group-more"
+          :data-testid="`goal-group-more-${status}`"
+        >
+          <div v-if="goalGroups[status].loadMoreError" class="group-more-error" role="alert">
+            <p>
+              后续页加载失败：{{ goalGroups[status].loadMoreError }}。已加载的
+              {{ goalGroups[status].items.length }} / 共 {{ goalGroups[status].total ?? '—' }} 个仍保留。
+            </p>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              :data-testid="`goal-group-load-more-retry-${status}`"
+              :aria-label="`重试加载${GOAL_GROUP_META[status].title}的更多目标`"
+              @click="emit('loadMoreGroup', status)"
+            >
+              <RotateCcw :size="14" aria-hidden="true" />重试加载更多
+            </button>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="btn btn-secondary group-more-button"
+            :data-testid="`goal-group-load-more-${status}`"
+            :disabled="goalGroups[status].loadingMore"
+            :aria-busy="goalGroups[status].loadingMore"
+            :aria-controls="`goal-grid-${status}`"
+            @click="emit('loadMoreGroup', status)"
+          >
+            <LoaderCircle
+              :size="15"
+              :class="{ spin: goalGroups[status].loadingMore }"
+              aria-hidden="true"
+            />
+            {{
+              goalGroups[status].loadingMore
+                ? '正在加载更多…'
+                : `显示更多（剩余 ${remainingCount(goalGroups[status])} 个）`
+            }}
+          </button>
+        </div>
       </section>
     </div>
   </section>
@@ -280,6 +351,38 @@ function groupRangeLabel(group: GoalGroupState): string {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: 0.85rem;
+}
+
+.group-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.group-more-button {
+  min-height: 44px;
+}
+
+.group-more-error {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.65rem;
+  border: 1px solid #efb2b2;
+  border-radius: var(--radius-md);
+  background: var(--color-destructive-soft);
+  color: #7f1d1d;
+  font-size: 0.8rem;
+}
+
+.group-more-error p {
+  flex: 1 1 16rem;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .overview-goal-card {

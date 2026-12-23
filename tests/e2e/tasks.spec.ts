@@ -218,7 +218,7 @@ test('任务中心默认范围、三视图分组与当前页计数', async ({ pa
       { title: titles.aDeleted, phaseIndex: 0 },
     ],
   })
-  await seedGoal(request, {
+  const goalB = await seedGoal(request, {
     title: goalBTitle,
     phases: [{ name: phaseName }],
     tasks: [{ title: titles.bPhase, phaseIndex: 0 }],
@@ -284,6 +284,23 @@ test('任务中心默认范围、三视图分组与当前页计数', async ({ pa
     page.locator('.task-group').filter({ hasText: titles.bPhase }),
   ).toContainText('本页 1 项')
   expect(taskRequests.length).toBe(baselineRequests)
+
+  const phaseGroupB = page.locator('.task-group').filter({ hasText: titles.bPhase })
+  await phaseGroupB.getByTestId('group-phase-link').click()
+  await expect(page).toHaveURL(new RegExp(`/goals/${goalB.goalId}/phases/${goalB.phases[0]!.id}$`))
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(phaseName)
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('任务中心')
+  await expect(page.locator('.loading-block')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '按目标' }).click()
+  const goalGroupA = page.locator('.task-group').filter({ hasText: goalATitle })
+  await goalGroupA.getByTestId('group-goal-link').click()
+  await expect(page).toHaveURL(new RegExp(`/goals/${goalA.goalId}$`))
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(goalATitle)
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('任务中心')
+  await expect(page.locator('.loading-block')).toHaveCount(0)
 })
 
 test('任务中心筛选即时生效、关键词防抖、清除与 URL 恢复', async ({ page, request }) => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Plus, Search } from 'lucide-vue-next'
+import { ChevronDown, CircleAlert, LoaderCircle, Plus, Search } from 'lucide-vue-next'
 import { GOAL_STATUSES, PRIORITIES } from '@actionos/shared'
 import { api, errorMessage } from '../../shared/api/client'
 import type { GoalListItem } from '../../shared/api/types'
@@ -19,10 +19,17 @@ const app = useAppStore()
 const router = useRouter()
 const route = useRoute()
 
+const PAGE_SIZE = 100
+
 const items = ref<GoalListItem[]>([])
 const loading = ref(true)
 const error = ref('')
 const total = ref(0)
+// loadedPage / totalPages 只在第一页或后续页成功合并后更新，确保“加载更多”始终请求下一页。
+const loadedPage = ref(1)
+const totalPages = ref(1)
+const loadingMore = ref(false)
+const loadMoreError = ref('')
 const filters = reactive({
   keyword: '',
   status: '',
@@ -42,29 +49,81 @@ const hasFilters = computed(() => Boolean(
 const resultCountLabel = computed(() =>
   hasFilters.value ? `找到 ${total.value} 个符合条件的目标` : `共 ${total.value} 个目标`,
 )
+const remainingCount = computed(() => Math.max(total.value - items.value.length, 0))
+const hasMore = computed(() => loadedPage.value < totalPages.value && remainingCount.value > 0)
+const showLoadMoreSection = computed(() => (
+  !loading.value
+  && !error.value
+  && items.value.length > 0
+  && (hasMore.value || Boolean(loadMoreError.value) || loadedPage.value > 1 || total.value > PAGE_SIZE)
+))
+const loadMoreStatusLabel = computed(() => {
+  const loaded = `已显示 ${items.value.length} / 共 ${total.value} 个目标`
+  return loadingMore.value ? `正在加载更多目标，${loaded}` : loaded
+})
 
-async function load() {
-  const requestId = ++latestRequestId
-  loading.value = true
-  error.value = ''
-
-  const params = new URLSearchParams({ page: '1', pageSize: '100' })
+function buildGoalQueryParams(page: number) {
+  const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) })
   const keyword = filters.keyword.trim()
   if (keyword) params.set('keyword', keyword)
   if (filters.status) params.set('status', filters.status)
   if (filters.priority) params.set('priority', filters.priority)
   if (filters.includeDeleted) params.set('includeDeleted', 'true')
+  return params
+}
+
+async function load() {
+  const requestId = ++latestRequestId
+  loading.value = true
+  error.value = ''
+  loadingMore.value = false
+  loadMoreError.value = ''
+  const params = buildGoalQueryParams(1)
 
   try {
     const result = await api.get<GoalListItem[]>(`/goals?${params.toString()}`)
     if (requestId !== latestRequestId) return
     items.value = result.data
     total.value = result.meta.pagination?.total ?? result.data.length
+    totalPages.value = result.meta.pagination?.totalPages
+      ?? Math.max(1, Math.ceil(total.value / PAGE_SIZE))
+    loadedPage.value = 1
   } catch (e) {
     if (requestId !== latestRequestId) return
     error.value = errorMessage(e)
   } finally {
     if (requestId === latestRequestId) loading.value = false
+  }
+}
+
+async function loadMore() {
+  if (loading.value || loadingMore.value || !hasMore.value) return
+
+  // 加载更多沿用当前列表的请求序号：筛选或刷新发起新的第一页后，迟到响应会被丢弃。
+  const requestId = latestRequestId
+  const nextPage = loadedPage.value + 1
+  loadingMore.value = true
+  loadMoreError.value = ''
+  const params = buildGoalQueryParams(nextPage)
+
+  try {
+    const result = await api.get<GoalListItem[]>(`/goals?${params.toString()}`)
+    if (requestId !== latestRequestId) return
+    const loadedIds = new Set(items.value.map((goal) => goal.id))
+    const appended = result.data.filter((goal) => {
+      if (loadedIds.has(goal.id)) return false
+      loadedIds.add(goal.id)
+      return true
+    })
+    items.value = [...items.value, ...appended]
+    total.value = result.meta.pagination?.total ?? total.value
+    totalPages.value = result.meta.pagination?.totalPages ?? totalPages.value
+    loadedPage.value = nextPage
+  } catch (e) {
+    if (requestId !== latestRequestId) return
+    loadMoreError.value = errorMessage(e)
+  } finally {
+    if (requestId === latestRequestId) loadingMore.value = false
   }
 }
 
@@ -259,6 +318,35 @@ watch(
           @restore="restoreGoal"
         />
       </div>
+
+      <section
+        v-if="showLoadMoreSection"
+        class="goals-load-more-wrap"
+        aria-label="目标列表分页"
+      >
+        <p class="load-more-progress" role="status" aria-live="polite">
+          {{ loadMoreStatusLabel }}
+        </p>
+        <p v-if="loadMoreError" class="load-more-error" role="alert">
+          <CircleAlert :size="16" aria-hidden="true" />
+          <span>{{ loadMoreError }}</span>
+        </p>
+        <button
+          v-if="hasMore"
+          type="button"
+          class="btn btn-secondary btn-lg goals-load-more"
+          data-testid="goals-load-more"
+          :disabled="loadingMore"
+          :aria-busy="loadingMore ? 'true' : 'false'"
+          @click="loadMore"
+        >
+          <LoaderCircle v-if="loadingMore" :size="18" class="spin" aria-hidden="true" />
+          <ChevronDown v-else :size="18" aria-hidden="true" />
+          <span v-if="loadingMore">正在加载更多…</span>
+          <span v-else-if="loadMoreError">重试加载更多（剩余 {{ remainingCount }} 个）</span>
+          <span v-else>加载更多（剩余 {{ remainingCount }} 个）</span>
+        </button>
+      </section>
     </section>
 
     <GoalCreateDrawer
@@ -401,6 +489,49 @@ watch(
   overflow: hidden;
 }
 
+.goals-load-more-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 1.25rem;
+  padding: 1rem;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-soft);
+  text-align: center;
+}
+
+.load-more-progress {
+  margin: 0;
+  color: var(--color-muted-foreground);
+  font-size: 0.82rem;
+}
+
+.load-more-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.4rem;
+  max-width: 48rem;
+  margin: 0;
+  color: var(--color-destructive);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.load-more-error > svg {
+  flex: 0 0 auto;
+  margin-top: 0.15rem;
+}
+
+.goals-load-more {
+  width: 100%;
+  max-width: 22rem;
+  min-height: 44px;
+}
+
 @media (max-width: 720px) {
   .goals-page {
     gap: 1.1rem;
@@ -433,6 +564,16 @@ watch(
 
   .deleted-filter {
     grid-column: 1 / -1;
+  }
+
+  .goals-load-more-wrap {
+    padding: 0.85rem;
+  }
+
+  .goals-load-more {
+    width: 100%;
+    max-width: none;
+    min-height: 48px;
   }
 }
 </style>

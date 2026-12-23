@@ -58,4 +58,35 @@ describe('ContextBreadcrumb', () => {
     expect(wrapper.find('[data-to*="/phases/"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('阶段')
   })
+
+  it('renders a non-last item without a link as unavailable text rather than the current page', () => {
+    const wrapper = mountBreadcrumb([
+      { label: '任务中心', to: '/tasks' },
+      { label: '学习目标' },
+      { label: '每日阅读' },
+    ])
+
+    const unavailable = wrapper.get('.breadcrumb-unavailable')
+    expect(unavailable.text()).toBe('学习目标')
+    expect(unavailable.element.tagName).toBe('SPAN')
+    expect(unavailable.attributes('aria-current')).toBeUndefined()
+    expect(unavailable.classes()).not.toContain('breadcrumb-current')
+    expect(wrapper.findAll('a')).toHaveLength(1)
+    expect(wrapper.get('a').attributes('data-to')).toBe('/tasks')
+    expect(wrapper.get('[aria-current="page"]').text()).toBe('每日阅读')
+  })
+
+  it('always marks the last item as current even when a to location is supplied', () => {
+    const wrapper = mountBreadcrumb([
+      { label: '目标', to: '/goals' },
+      { label: '任务 A', to: '/tasks/task-a' },
+    ])
+
+    expect(wrapper.findAll('a')).toHaveLength(1)
+    expect(wrapper.findAll('a')[0]!.text()).toBe('目标')
+    const current = wrapper.get('[aria-current="page"]')
+    expect(current.text()).toBe('任务 A')
+    expect(current.classes()).toContain('breadcrumb-current')
+    expect(wrapper.find('.breadcrumb-unavailable').exists()).toBe(false)
+  })
 })

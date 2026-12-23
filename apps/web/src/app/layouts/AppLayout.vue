@@ -67,6 +67,8 @@ const healthLabel = computed(() => {
 })
 
 function isActive(path: string): boolean {
+  if (route.name === 'not-found') return false
+  if (path === routes.overview()) return route.name === 'overview'
   return route.path === path || route.path.startsWith(`${path}/`)
 }
 
@@ -295,8 +297,8 @@ onBeforeUnmount(() => {
 .sidebar-toggle {
   display: inline-grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   flex: 0 0 auto;
   margin-top: 0.25rem;
   border: 1px solid rgba(255, 255, 255, 0.14);

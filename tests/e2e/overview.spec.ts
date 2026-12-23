@@ -15,6 +15,7 @@ interface SeedOptions {
   title: string
   priority?: 'HIGH' | 'MEDIUM' | 'LOW'
   phaseName?: string
+  additionalPhaseNames?: string[]
   tasks: string[]
   dueDate?: string
 }
@@ -59,7 +60,19 @@ async function seedGoal(request: APIRequestContext, options: SeedOptions) {
     execution60: '完成主要部分',
     execution100: '完成全部标准',
   }))
-  plan.phases = [phase]
+  plan.phases = [
+    phase,
+    ...(options.additionalPhaseNames ?? []).map((name, index) => ({
+      id: crypto.randomUUID(),
+      goalId,
+      name,
+      description: `${name} 的阶段说明`,
+      expectedResult: `${name} 的阶段成果`,
+      acceptanceCriteria: [`${name} 验收标准`],
+      requiredEvidence: [],
+      sequence: index + 2,
+    })),
+  ]
   plan.tasks = taskDefinitions
   const saved = await data<any>(
     await request.put(`/api/v1/goals/${goalId}/working-plan`, {
@@ -118,6 +131,7 @@ test('Overview 真实数据：统计、下一步行动、待处理、今日阻�
     title: activeTitle,
     priority: 'HIGH',
     phaseName: `执行阶段 ${stamp}`,
+    additionalPhaseNames: [`后续阶段 ${stamp}`],
     tasks: [recTaskTitle, blockedTaskTitle],
     dueDate: today,
   })
@@ -172,7 +186,7 @@ test('Overview 真实数据：统计、下一步行动、待处理、今日阻�
   const expectedPendingPhases = loadedGoals.filter((goal) => goal.currentPhase?.status === 'PENDING_ACCEPTANCE').length
 
   const pendingRecordsBody = await (
-    await request.get(`/api/v1/execution-records?status=PENDING&recordDate=${today}&page=1&pageSize=200`)
+    await request.get('/api/v1/execution-records?status=PENDING&page=1&pageSize=200')
   ).json()
   expect(pendingRecordsBody.success).toBe(true)
   const expectedPendingRecords = pendingRecordsBody.meta.pagination.total as number
@@ -185,8 +199,10 @@ test('Overview 真实数据：统计、下一步行动、待处理、今日阻�
 
   await expect(page.locator('[data-summary-value="active-goals"]')).toHaveText(String(activeGroup.total))
   await expect(page.locator('[data-summary-value="in-progress-phases"]')).toHaveText(String(expectedInProgress))
-  await expect(page.locator('[data-summary-value="pending-records"]')).toHaveText(String(expectedPendingRecords))
-  await expect(page.locator('[data-summary-value="pending-acceptance-phases"]')).toHaveText(String(expectedPendingPhases))
+  await expect(page.locator('[data-summary-value="pending-items"]')).toHaveText(
+    String(expectedPendingRecords + pendingGroup.total),
+  )
+  await expect(page.locator('[data-summary-value="today-blocked"]')).toHaveText(String(expectedBlocked))
   await expect(page.getByText(/仅统计当前已加载目标范围/).first()).toBeVisible()
 
   // 首屏不请求单目标 overview。
@@ -210,6 +226,9 @@ test('Overview 真实数据：统计、下一步行动、待处理、今日阻�
 
   await page.getByTestId('ignore-recommendation').click()
   await expect(nextAction.getByText(recTaskTitle, { exact: true })).toHaveCount(0)
+  await expect(nextAction.getByTestId('recommendation-task-title')).toHaveText(blockedTaskTitle)
+  await nextAction.getByRole('button', { name: '恢复已忽略（1）', exact: true }).click()
+  await expect(nextAction.getByTestId('recommendation-task-title')).toHaveText(recTaskTitle)
 
   await page.getByTestId('choose-other-task').click()
   await expect(page).toHaveURL(/\/tasks$/)
@@ -254,12 +273,43 @@ test('Overview 真实数据：统计、下一步行动、待处理、今日阻�
   await expect(activeCard).toContainText(activeTitle)
   await expect(activeCard).toContainText('高优先级')
   await expect(activeCard).toContainText(`执行阶段 ${stamp}`)
+  await expect(activeCard).toContainText('阶段验收 0 / 2')
+  await expect(activeCard.locator('.badge').filter({ hasText: '进行中' }).first()).toBeVisible()
+  await expect(activeCard).not.toContainText('%')
   expect(overviewRequests).toHaveLength(0)
 
+  const phaseFailureHandler = async (route: any) => route.fulfill({
+    status: 500,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: '单目标阶段详情失败' },
+      meta: { requestId: 'overview-phase-failure' },
+    }),
+  })
+  await page.route(`/api/v1/goals/${active.goalId}/overview`, phaseFailureHandler)
   await activeCard.getByRole('button', { name: '展开阶段详情' }).click()
+  await expect(activeCard.locator('.phase-error')).toContainText('单目标阶段详情失败')
+  await page.unroute(`/api/v1/goals/${active.goalId}/overview`, phaseFailureHandler)
+  await activeCard.getByRole('button', { name: `重试加载 ${activeTitle} 的阶段详情` }).click()
   await expect(activeCard.locator(`[data-phase-panel="${active.goalId}"]`)).toContainText(`执行阶段 ${stamp}`)
+  const phaseRows = activeCard.locator('.phase-row')
+  await expect(phaseRows).toHaveCount(2)
+  await expect(phaseRows.nth(0).locator('.phase-seq')).toHaveText('1')
+  await expect(phaseRows.nth(0)).toContainText(`执行阶段 ${stamp}`)
+  await expect(phaseRows.nth(0)).toContainText('当前阶段')
+  await expect(phaseRows.nth(0)).toContainText('进行中')
+  await expect(phaseRows.nth(1).locator('.phase-seq')).toHaveText('2')
+  await expect(phaseRows.nth(1)).toContainText(`后续阶段 ${stamp}`)
+  await expect(phaseRows.nth(1)).toContainText('未开始')
+  await expect(activeCard.locator('.phase-note')).toHaveText('按正式阶段顺序展示，不表示显式依赖关系。')
+  await expect(activeCard.locator('.dependency-arrow')).toHaveCount(0)
   expect(overviewRequests.some((url) => url.includes(`/goals/${active.goalId}/overview`))).toBe(true)
   await activeCard.getByRole('button', { name: '收起阶段详情' }).click()
+
+  await page.getByRole('button', { name: '刷新总览' }).click()
+  await expect(page.getByRole('button', { name: '刷新总览' })).toBeEnabled()
+  await expect(page.locator(`[data-goal-card="${active.goalId}"]`)).toBeVisible()
 })
 
 test('Overview 部分数据不可用：显示 —、保留其他区域，重试只恢复失败区域', async ({ page, request }) => {
@@ -287,8 +337,8 @@ test('Overview 部分数据不可用：显示 —、保留其他区域，重试�
 
   await page.goto('/overview')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('总览')
-  await expect(page.locator('[data-summary-value="pending-records"]')).toHaveText('—')
-  await expect(page.locator('[data-summary-card="pending-records"]')).toContainText('数据不可用')
+  await expect(page.locator('[data-summary-value="pending-items"]')).toHaveText('—')
+  await expect(page.locator('[data-summary-card="pending-items"]')).toContainText('数据不可用')
 
   // 其他区域保持可用，不白屏。
   await expect(page.getByTestId('today-digest-section')).toBeVisible()
@@ -302,11 +352,165 @@ test('Overview 部分数据不可用：显示 —、保留其他区域，重试�
   await expect(pendingSection).toContainText('模拟待确认记录接口失败')
 
   await page.unroute(/\/api\/v1\/execution-records\?/, failureHandler)
-  await pendingSection.getByRole('button', { name: '重试' }).click()
+  await page.locator('[data-summary-card="pending-items"]').getByRole('button', { name: '重试' }).click()
   await expect(pendingSection).not.toContainText('待确认执行记录加载失败')
-  await expect(page.locator('[data-summary-value="pending-records"]')).not.toHaveText('—')
+  await expect(page.locator('[data-summary-value="pending-items"]')).not.toHaveText('—')
   await expect(pendingSection.getByTestId('pending-records-count')).not.toHaveText('—')
   await expect(pendingSection.locator('.attention-row').filter({ hasText: taskTitle }).first()).toBeVisible()
+})
+
+test('Overview 目标分组与今日安排失败可独立重试，不用 0 代替缺失数据', async ({ page, request }) => {
+  const stamp = Date.now()
+  const title = `Overview 独立重试目标 ${stamp}`
+  const taskTitle = `Overview 独立重试任务 ${stamp}`
+  const seeded = await seedGoal(request, { title, tasks: [taskTitle] })
+  let failActive = true
+  let failSchedule = true
+  const goalRequests: number[] = []
+  const scheduleRequests: string[] = []
+
+  await page.route(/\/api\/v1\/goals\?/, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.get('status') !== 'ACTIVE') return route.continue()
+    const requestedPage = Number(url.searchParams.get('page'))
+    goalRequests.push(requestedPage)
+    if (!failActive) return route.continue()
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: false,
+        error: { code: 'INTERNAL_ERROR', message: '进行中目标分组失败' },
+        meta: { requestId: 'overview-active-failure' },
+      }),
+    })
+  })
+  await page.route(/\/api\/v1\/schedule\?/, async (route) => {
+    scheduleRequests.push(route.request().url())
+    if (!failSchedule) return route.continue()
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: false,
+        error: { code: 'INTERNAL_ERROR', message: '今日安排独立失败' },
+        meta: { requestId: 'overview-schedule-failure' },
+      }),
+    })
+  })
+
+  await page.goto('/overview')
+  await expect(page.locator('[data-summary-value="active-goals"]')).toHaveText('—')
+  await expect(page.locator('[data-summary-value="in-progress-phases"]')).toHaveText('—')
+  await expect(page.locator('[data-summary-value="today-blocked"]')).toHaveText('—')
+  await expect(page.locator('[data-goal-group="ACTIVE"]')).toContainText('进行中目标分组失败')
+  await expect(page.getByTestId('today-digest-section')).toContainText('今日安排独立失败')
+  await expect(page.getByTestId('next-action-section')).toContainText('推荐暂不可用')
+  expect(goalRequests).toEqual([1])
+  expect(scheduleRequests).toHaveLength(1)
+
+  failActive = false
+  await page.locator('[data-goal-group="ACTIVE"]').getByRole('button', { name: '重试该组' }).click()
+  await expect(page.locator(`[data-goal-card="${seeded.goalId}"]`)).toBeVisible()
+  await expect(page.locator('[data-summary-value="active-goals"]')).not.toHaveText('—')
+  await expect(page.locator('[data-summary-value="in-progress-phases"]')).not.toHaveText('—')
+  await expect(page.locator('[data-summary-value="today-blocked"]')).toHaveText('—')
+  expect(goalRequests).toEqual([1, 1])
+  expect(scheduleRequests).toHaveLength(1)
+
+  failSchedule = false
+  await page.locator('[data-summary-card="today-blocked"]').getByRole('button', { name: '重试' }).click()
+  await expect(page.locator('[data-summary-value="today-blocked"]')).not.toHaveText('—')
+  await expect(page.getByTestId('today-digest-section')).not.toContainText('今日安排独立失败')
+  expect(goalRequests).toEqual([1, 1])
+  expect(scheduleRequests).toHaveLength(2)
+})
+
+test('Overview 目标分页：显示更多追加去重，第二页失败保留首屏并可重试', async ({ page, request }) => {
+  const stamp = Date.now()
+  const title = `Overview 分页模板目标 ${stamp}`
+  const seeded = await seedGoal(request, { title, tasks: [`Overview 分页模板任务 ${stamp}`] })
+  const templateResponse = await request.get(
+    `/api/v1/goals?status=ACTIVE&page=1&pageSize=1&keyword=${encodeURIComponent(title)}`,
+  )
+  const templateBody = await templateResponse.json()
+  expect(templateBody.success).toBe(true)
+  const template = templateBody.data[0]
+  expect(template).toBeTruthy()
+  const goals = Array.from({ length: 201 }, (_, index) => ({
+    ...template,
+    id: index === 200 ? seeded.goalId : `${seeded.goalId}-page-${index}`,
+    title: `Overview 分页目标 ${stamp} · ${String(index + 1).padStart(3, '0')}`,
+  }))
+  const activePages: number[] = []
+  const overviewRequests: string[] = []
+  let failSecondPage = true
+  page.on('request', (event) => {
+    if (/\/api\/v1\/goals\/[^/]+\/overview(?:\?|$)/.test(event.url())) overviewRequests.push(event.url())
+  })
+
+  await page.route(/\/api\/v1\/goals\?/, async (route) => {
+    const url = new URL(route.request().url())
+    const status = url.searchParams.get('status')
+    const pageNumber = Number(url.searchParams.get('page') ?? '1')
+    if (status === 'ACTIVE') activePages.push(pageNumber)
+    const pageSize = 200
+    const total = status === 'ACTIVE' ? 201 : 0
+    if (status === 'ACTIVE' && pageNumber === 2 && failSecondPage) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: false,
+          error: { code: 'INTERNAL_ERROR', message: '第二页暂时失败' },
+          meta: { requestId: 'overview-page-two-failure' },
+        }),
+      })
+      return
+    }
+    const items = status === 'ACTIVE'
+      ? pageNumber === 1
+        ? goals.slice(0, 200)
+        : [goals[199], goals[200]]
+      : []
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        data: items,
+        meta: {
+          requestId: `overview-page-${status}-${pageNumber}`,
+          pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+        },
+      }),
+    })
+  })
+
+  await page.goto('/overview')
+  const activeGroup = page.locator('[data-goal-group="ACTIVE"]')
+  await expect(activeGroup.locator('[data-goal-card]')).toHaveCount(200)
+  await expect(activeGroup.locator('.group-count')).toContainText('200 / 201')
+  await expect(page.locator('[data-summary-value="active-goals"]')).toHaveText('201')
+  await expect(page.getByTestId('goal-group-load-more-ACTIVE')).toHaveText('显示更多（剩余 1 个）')
+  expect(activePages).toEqual([1])
+  expect(overviewRequests).toHaveLength(0)
+
+  await page.getByTestId('goal-group-load-more-ACTIVE').click()
+  await expect(activeGroup.locator('[data-goal-card]')).toHaveCount(200)
+  await expect(activeGroup.locator('.group-more-error')).toContainText('第二页暂时失败')
+  await expect(activeGroup.locator('.group-more-error')).toContainText('200 / 共 201')
+  expect(activePages).toEqual([1, 2])
+  expect(overviewRequests).toHaveLength(0)
+
+  failSecondPage = false
+  await page.getByTestId('goal-group-load-more-retry-ACTIVE').click()
+  await expect(activeGroup.locator('[data-goal-card]')).toHaveCount(201)
+  await expect(activeGroup).toContainText(`Overview 分页目标 ${stamp} · 201`)
+  await expect(activeGroup.locator('.group-count')).toContainText('201 / 201')
+  await expect(page.getByTestId('goal-group-more-ACTIVE')).toHaveCount(0)
+  expect(activePages).toEqual([1, 2, 2])
+  expect(overviewRequests).toHaveLength(0)
 })
 
 const mobileViewports = [

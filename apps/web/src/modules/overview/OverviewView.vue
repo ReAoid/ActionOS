@@ -38,6 +38,7 @@ const {
   refreshAll,
   reloadForDateChange,
   loadGoalGroup,
+  loadMoreGoalGroup,
   loadPendingRecords,
   loadSchedule,
   retryFailedGoalGroups,
@@ -60,14 +61,16 @@ const phaseScopeHint = computed(() => {
   return `仅统计当前已加载目标范围内的进行中阶段（已加载 ${current.loadedGoalCount} 个关注目标）`
 })
 
-const pendingPhaseHint = computed(() => {
-  const current = summary.value
-  if (!current.phaseScopeReady) return '仅统计当前已加载目标范围内；数据未完整时不显示数字。'
-  if (current.goalScopePartial) {
-    return `仅统计当前已加载目标范围（已加载 ${current.loadedGoalCount} / 共 ${current.goalTotalCount ?? '—'} 个关注目标）`
-  }
-  return `仅统计当前已加载目标范围（已加载 ${current.loadedGoalCount} 个关注目标）`
+const pendingItemsHint = computed(() => {
+  const recordLabel = pendingRecordsLoading.value ? '…' : pendingRecordsTotal.value ?? '—'
+  const acceptance = goalGroups.PENDING_ACCEPTANCE
+  const acceptanceLabel = acceptance.loading ? '…' : acceptance.total ?? '—'
+  return `待确认记录 ${recordLabel} · 待验收目标 ${acceptanceLabel}（待确认记录为全部 PENDING 执行记录，不按日期过滤；任一来源不可用时不显示合计）`
 })
+
+const pendingItemsLoading = computed(
+  () => pendingRecordsLoading.value || goalGroups.PENDING_ACCEPTANCE.loading,
+)
 
 const summaryCards = computed<SummaryCard[]>(() => [
   {
@@ -95,44 +98,59 @@ const summaryCards = computed<SummaryCard[]>(() => [
     icon: 'layers',
   },
   {
-    key: 'pending-records',
-    label: '待确认执行记录',
-    value: summary.value.pendingRecordCount,
-    hint: '仅统计记录日期为今天的待确认记录',
-    to: routes.records(),
-    loading: pendingRecordsLoading.value,
-    unavailable:
-      !pendingRecordsLoading.value &&
-      (Boolean(pendingRecordsError.value) || pendingRecordsTotal.value === null),
+    key: 'pending-items',
+    label: '待处理事项',
+    value: summary.value.pendingItemCount,
+    hint: pendingItemsHint.value,
+    loading: pendingItemsLoading.value,
+    unavailable: !pendingItemsLoading.value && summary.value.pendingItemCount === null,
     icon: 'records',
   },
   {
-    key: 'pending-acceptance-phases',
-    label: '待验收阶段',
-    value: summary.value.pendingAcceptancePhaseCount,
-    hint: pendingPhaseHint.value,
-    to: routes.goals(),
-    loading: goalsLoading.value,
+    key: 'today-blocked',
+    label: '今日 0% 受阻',
+    value: summary.value.todayBlockedCount,
+    hint: '今日已确认且成果为 0% 的执行记录（CONFIRMED + result=0）',
+    to: routes.today(),
+    loading: scheduleLoading.value,
     unavailable:
-      !goalsLoading.value &&
-      (goalsFailed.value || summary.value.pendingAcceptancePhaseCount === null),
-    icon: 'phases',
+      !scheduleLoading.value &&
+      (Boolean(scheduleError.value) || !schedule.value || summary.value.todayBlockedCount === null),
+    icon: 'blocked',
   },
 ])
+
+function goalGroupsNeedingRetry(): GoalGroupKey[] {
+  return GOAL_GROUP_KEYS.filter((key) => {
+    const group = goalGroups[key]
+    return !group.loading && (Boolean(group.error) || group.total === null)
+  })
+}
 
 async function retrySummary(key: string) {
   if (key === 'active-goals') {
     await loadGoalGroup('ACTIVE')
     return
   }
-  if (key === 'pending-records') {
-    await loadPendingRecords()
+  if (key === 'in-progress-phases') {
+    const pending = goalGroupsNeedingRetry()
+    if (pending.length > 0) await retryGoalGroups(pending)
     return
   }
-  if (goalsFailed.value) {
-    await retryFailedGoalGroups()
-  } else {
-    await retryGoalGroups([...GOAL_GROUP_KEYS])
+  if (key === 'pending-items') {
+    const pending: Promise<unknown>[] = []
+    if (!pendingRecordsLoading.value && (pendingRecordsError.value || pendingRecordsTotal.value === null)) {
+      pending.push(loadPendingRecords())
+    }
+    const acceptance = goalGroups.PENDING_ACCEPTANCE
+    if (!acceptance.loading && (acceptance.error || acceptance.total === null)) {
+      pending.push(loadGoalGroup('PENDING_ACCEPTANCE'))
+    }
+    await Promise.all(pending)
+    return
+  }
+  if (key === 'today-blocked') {
+    await loadSchedule()
   }
 }
 
@@ -242,6 +260,7 @@ onMounted(() => {
       :expanded-goal-ids="expandedGoalIds"
       @toggle="toggleGoal"
       @retry-group="retryGoalGroup"
+      @load-more-group="loadMoreGoalGroup"
       @retry-phases="retryPhases"
     />
   </div>

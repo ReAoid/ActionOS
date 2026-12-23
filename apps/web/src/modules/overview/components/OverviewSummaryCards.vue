@@ -3,6 +3,7 @@ import { RouterLink } from 'vue-router'
 import {
   ArrowRight,
   BadgeCheck,
+  CircleAlert,
   ClipboardList,
   Layers,
   RotateCcw,
@@ -18,6 +19,7 @@ const icons = {
   layers: Layers,
   records: ClipboardList,
   phases: BadgeCheck,
+  blocked: CircleAlert,
 } as const
 </script>
 
@@ -52,8 +54,8 @@ const icons = {
         数据不可用，未以 0 代替。
       </p>
 
-      <div class="summary-footer">
-        <RouterLink :to="card.to" class="text-link" :aria-label="`查看${card.label}`">
+      <div v-if="card.to || card.unavailable" class="summary-footer">
+        <RouterLink v-if="card.to" :to="card.to" class="text-link" :aria-label="`查看${card.label}`">
           查看详情<ArrowRight :size="14" aria-hidden="true" />
         </RouterLink>
         <button
@@ -165,7 +167,9 @@ const icons = {
 }
 
 .summary-retry {
-  min-height: 32px;
+  min-height: 44px;
+  min-width: 44px;
+  justify-content: center;
   padding: 0.25rem 0.45rem;
   font-size: 0.76rem;
 }

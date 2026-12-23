@@ -20,6 +20,7 @@ import type {
   TaskListItem,
 } from '../../shared/api/types'
 import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
+import ContextBreadcrumb from '../../shared/components/ContextBreadcrumb.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
@@ -44,6 +45,11 @@ const TASK_SUMMARY_PAGE_SIZE = 200
 const TASK_SUMMARY_CONCURRENCY = 4
 
 type RegionKind = 'recent' | 'blocked' | 'pending'
+
+interface BreadcrumbItem {
+  label: string
+  to?: string
+}
 
 interface RegionState {
   items: ExecutionRecordItem[]
@@ -138,6 +144,15 @@ const backLink = computed(() =>
     ? { to: routes.goalDetail(phase.value.goalId), label: '返回目标' }
     : { to: routes.goals(), label: '返回目标列表' },
 )
+const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
+  const current = phase.value
+  if (!current) return []
+  return [
+    { label: '目标', to: routes.goals() },
+    { label: current.goal.title, to: routes.goalDetail(current.goalId) },
+    { label: current.name },
+  ]
+})
 const deleteMessage = computed(() =>
   phase.value
     ? `将软删除阶段「${phase.value.name}」。\n这只设置 deletedAt：不会删除 Task、执行记录或验收历史，也不会自动把阶段从正式计划移出。当前界面尚未提供已删除阶段恢复入口。`
@@ -466,6 +481,8 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else>
+      <ContextBreadcrumb :items="breadcrumbItems" class="phase-breadcrumb" data-testid="phase-breadcrumb" />
+
       <header class="phase-header">
         <div class="phase-header-main">
           <div class="badge-row">
@@ -759,6 +776,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.phase-breadcrumb {
+  margin-bottom: 0.35rem;
 }
 
 .phase-header {

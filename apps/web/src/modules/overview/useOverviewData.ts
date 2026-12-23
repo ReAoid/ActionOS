@@ -26,10 +26,13 @@ export interface GoalGroupState {
   status: GoalGroupKey
   items: GoalListItem[]
   total: number | null
+  totalPages: number | null
   page: number
   pageSize: number
   loading: boolean
+  loadingMore: boolean
   error: string
+  loadMoreError: string
 }
 
 export interface PhaseDetailState {
@@ -56,10 +59,13 @@ function createGoalGroup(status: GoalGroupKey): GoalGroupState {
     status,
     items: [],
     total: null,
+    totalPages: null,
     page: 1,
     pageSize: GOAL_PAGE_SIZE,
     loading: true,
+    loadingMore: false,
     error: '',
+    loadMoreError: '',
   }
 }
 
@@ -167,11 +173,14 @@ export function useOverviewData() {
   async function loadGoalGroup(status: GoalGroupKey) {
     const state = goalGroups[status]
     const sequence = ++goalRequestSequences[status]
+    state.page = 1
     state.loading = true
+    state.loadingMore = false
     state.error = ''
+    state.loadMoreError = ''
     const params = new URLSearchParams({
       status,
-      page: String(state.page),
+      page: '1',
       pageSize: String(state.pageSize),
     })
     try {
@@ -179,12 +188,57 @@ export function useOverviewData() {
       if (sequence !== goalRequestSequences[status]) return
       state.items = result.data
       state.total = result.meta.pagination?.total ?? null
+      state.totalPages = result.meta.pagination?.totalPages ?? null
     } catch (error) {
       if (sequence !== goalRequestSequences[status]) return
+      state.items = []
       state.error = errorMessage(error)
       state.total = null
+      state.totalPages = null
     } finally {
       if (sequence === goalRequestSequences[status]) state.loading = false
+    }
+  }
+
+  async function loadMoreGoalGroup(status: GoalGroupKey) {
+    const state = goalGroups[status]
+    if (state.loading || state.loadingMore || state.error) return
+    const totalPages =
+      state.totalPages ??
+      (state.total === null ? null : Math.max(1, Math.ceil(state.total / state.pageSize)))
+    if (totalPages === null || state.page >= totalPages) return
+
+    const targetPage = state.page + 1
+    const sequence = ++goalRequestSequences[status]
+    state.loadingMore = true
+    state.loadMoreError = ''
+    const params = new URLSearchParams({
+      status,
+      page: String(targetPage),
+      pageSize: String(state.pageSize),
+    })
+    try {
+      const result = await api.get<GoalListItem[]>(`/goals?${params.toString()}`)
+      if (sequence !== goalRequestSequences[status]) return
+      const seen = new Set(state.items.map((item) => item.id))
+      const merged = [...state.items]
+      for (const item of result.data) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        merged.push(item)
+      }
+      state.items = merged
+      state.total = result.meta.pagination?.total ?? state.total
+      state.totalPages =
+        result.meta.pagination?.totalPages ??
+        (state.total === null ? state.totalPages : Math.max(1, Math.ceil(state.total / state.pageSize)))
+      state.page = targetPage
+    } catch (error) {
+      if (sequence !== goalRequestSequences[status]) return
+      // 保留已加载的 items/total/page，只记录本次加载更多的错误，供局部重试。
+      state.loadMoreError = errorMessage(error)
+    } finally {
+      if (sequence === goalRequestSequences[status]) state.loadingMore = false
     }
   }
 
@@ -194,7 +248,6 @@ export function useOverviewData() {
     pendingRecordsError.value = ''
     const params = new URLSearchParams({
       status: 'PENDING',
-      recordDate: today.value,
       page: '1',
       pageSize: String(PENDING_RECORD_PAGE_SIZE),
       sortBy: 'recordDate',
@@ -390,6 +443,7 @@ export function useOverviewData() {
     refreshAll,
     reloadForDateChange,
     loadGoalGroup,
+    loadMoreGoalGroup,
     loadPendingRecords,
     loadSchedule,
     retryFailedGoalGroups,

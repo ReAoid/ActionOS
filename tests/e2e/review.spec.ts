@@ -371,6 +371,11 @@ test('WorkPlan 全量审阅：列表视图、移动端默认视图与草稿节�
   await page.getByRole('button', { name: `查看任务 ${runtimeTaskTitle} 的详细内容` }).click()
   await expect(detail).toContainText(runtimeTaskTitle)
   await expect(detail.getByRole('link', { name: '打开任务详情' })).toHaveAttribute('href', `/tasks/${firstTaskId}`)
+  await detail.getByRole('link', { name: '打开任务详情' }).click()
+  await expect(page).toHaveURL(new RegExp(`/tasks/${firstTaskId}$`))
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(runtimeTaskTitle)
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(`审查「${goalTitle}」的整个 WorkPlan`)
 
   // 运行时阶段与 Goal：分别跳转到真实阶段/目标详情。
   await page.getByRole('button', { name: `查看阶段 ${phaseName} 的详细内容` }).click()
@@ -379,8 +384,18 @@ test('WorkPlan 全量审阅：列表视图、移动端默认视图与草稿节�
     'href',
     `/goals/${goalId}/phases/${phaseId}`,
   )
+  await detail.getByRole('link', { name: '打开阶段详情' }).click()
+  await expect(page).toHaveURL(new RegExp(`/goals/${goalId}/phases/${phaseId}$`))
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(phaseName)
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(`审查「${goalTitle}」的整个 WorkPlan`)
   await page.locator('.goal-node').click()
   await expect(detail.getByRole('link', { name: '打开目标详情' })).toHaveAttribute('href', `/goals/${goalId}`)
+  await detail.getByRole('link', { name: '打开目标详情' }).click()
+  await expect(page).toHaveURL(new RegExp(`/goals/${goalId}$`))
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(goalTitle)
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(`审查「${goalTitle}」的整个 WorkPlan`)
 
   // 草稿节点：不生成可能 404 的运行时详情链接，只显示禁用说明。
   await page.getByRole('button', { name: `查看阶段 ${draftPhaseName} 的详细内容` }).click()

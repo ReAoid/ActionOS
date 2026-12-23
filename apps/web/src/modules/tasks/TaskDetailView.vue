@@ -27,6 +27,7 @@ import type {
   TaskDetail,
 } from '../../shared/api/types'
 import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
+import ContextBreadcrumb from '../../shared/components/ContextBreadcrumb.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
@@ -48,6 +49,11 @@ import FeedbackModal from '../records/FeedbackModal.vue'
 import ManualRecordModal from '../records/ManualRecordModal.vue'
 
 const HISTORY_PAGE_SIZE = 20
+
+interface BreadcrumbItem {
+  label: string
+  to?: string
+}
 
 function createPagination(page = 1): Pagination {
   return { page, pageSize: HISTORY_PAGE_SIZE, total: 0, totalPages: 1 }
@@ -116,6 +122,25 @@ const canAct = computed(() => Boolean(task.value && !isDeleted.value && !isRemov
 const goalDeleted = computed(() => Boolean(task.value?.goal.deletedAt))
 const phaseDeleted = computed(() => Boolean(task.value?.phase?.deletedAt))
 const canOpenPhase = computed(() => !goalDeleted.value && !phaseDeleted.value)
+const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
+  const current = task.value
+  if (!current) return []
+  const items: BreadcrumbItem[] = [
+    { label: '任务中心', to: routes.tasks() },
+    goalDeleted.value
+      ? { label: current.goal.title }
+      : { label: current.goal.title, to: routes.goalDetail(current.goalId) },
+  ]
+  if (current.phase) {
+    items.push(
+      canOpenPhase.value
+        ? { label: current.phase.name, to: routes.phaseDetail(current.goalId, current.phase.id) }
+        : { label: current.phase.name },
+    )
+  }
+  items.push({ label: current.title })
+  return items
+})
 const lifecycle = computed(() => {
   const status = task.value?.status
   return {
@@ -584,6 +609,8 @@ onBeforeUnmount(() => {
     <ErrorBlock v-if="detailError && !task" :message="detailError" title="任务详情加载失败" @retry="retryDetail" />
     <section v-else-if="detailLoading && !task" class="card card-pad"><LoadingBlock :rows="5" label="正在读取任务详情" /></section>
     <template v-else-if="task">
+      <ContextBreadcrumb :items="breadcrumbItems" class="task-breadcrumb" data-testid="task-breadcrumb" />
+
       <div v-if="detailError" class="alert alert-danger detail-error" role="alert">
         <span>任务详情刷新失败：{{ detailError }}</span>
         <button type="button" class="btn btn-sm btn-secondary" @click="retryDetail">重新加载任务详情</button>
@@ -894,6 +921,10 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.65rem;
+}
+
+.task-breadcrumb {
+  margin-bottom: 0.35rem;
 }
 
 .task-header {

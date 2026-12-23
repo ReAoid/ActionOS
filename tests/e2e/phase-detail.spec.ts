@@ -392,6 +392,13 @@ test('阶段详情场景一：阶段基本信息、验收标准、必需证据�
     'href',
     `/goals/${goal.goalId}`,
   )
+  const breadcrumb = page.getByRole('navigation', { name: '面包屑导航' })
+  await expect(breadcrumb.getByRole('link', { name: '目标', exact: true })).toHaveAttribute('href', '/goals')
+  await expect(breadcrumb.getByRole('link', { name: `基本信息目标 ${stamp}`, exact: true })).toHaveAttribute(
+    'href',
+    `/goals/${goal.goalId}`,
+  )
+  await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText(phaseName)
   await expect(page.getByText('第 1 阶段')).toBeVisible()
   await expect(page.getByText(`${phaseName}预期成果`)).toBeVisible()
   await expect(page.getByText(`${phaseName}描述`)).toBeVisible()

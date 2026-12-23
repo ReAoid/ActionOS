@@ -1299,6 +1299,58 @@ describe('PhaseDetailView 生命周期、验收历史与导航', () => {
     expect(wrapper.get('[data-testid="task-stats"]').text()).toBe('当前没有有效任务')
     expect(wrapper.find('.error-block').exists()).toBe(false)
   })
+
+  it('F31: 面包屑展示 目标→所属目标→当前阶段，所属目标可点击并保留返回目标链接', async () => {
+    installMock(defaultHandlers())
+    const { wrapper } = await mountView()
+
+    const breadcrumb = wrapper.get('[data-testid="phase-breadcrumb"]')
+    expect(breadcrumb.element.tagName).toBe('NAV')
+    expect(breadcrumb.findAll('li').map((item) => item.text().replace(/\s+/g, ''))).toEqual([
+      '目标',
+      '学习目标',
+      '基础阶段',
+    ])
+    expect(breadcrumb.findAll('a').map((link) => [link.text(), link.attributes('href')])).toEqual([
+      ['目标', '/goals'],
+      ['学习目标', '/goals/goal-1'],
+    ])
+    const current = breadcrumb.get('[aria-current="page"]')
+    expect(current.text()).toBe('基础阶段')
+    expect(current.element.tagName).toBe('SPAN')
+    expect(wrapper.get('a.back-link').attributes('href')).toBe('/goals/goal-1')
+    expect(wrapper.get('a.back-link').text()).toContain('返回目标')
+  })
+
+  it('F32: 阶段加载中或加载失败时不渲染面包屑，不根据 URL 伪造所属目标', async () => {
+    const phaseDeferred = deferred<ApiResult<PhaseDetail>>()
+    installMock({
+      ...defaultHandlers(),
+      phase: () => phaseDeferred.promise,
+    })
+    const { wrapper } = await mountView()
+    expect(wrapper.find('[data-testid="phase-breadcrumb"]').exists()).toBe(false)
+    expect(wrapper.find('h1').exists()).toBe(false)
+    // 加载期间不根据 URL 中的 goalId 虚构目标名称或链接。
+    expect(wrapper.text()).not.toContain('学习目标')
+
+    phaseDeferred.resolve(ok(makePhaseDetail()))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="phase-breadcrumb"]').text()).toContain('学习目标')
+    wrapper.unmount()
+
+    installMock({
+      ...defaultHandlers(),
+      phase: () => {
+        throw new Error('阶段加载失败')
+      },
+    })
+    const failed = await mountView('/goals/wrong-goal/phases/phase-1')
+    expect(failed.wrapper.text()).toContain('阶段加载失败')
+    expect(failed.wrapper.find('[data-testid="phase-breadcrumb"]').exists()).toBe(false)
+    expect(failed.wrapper.text()).not.toContain('学习目标')
+    expect(failed.wrapper.find('a[href="/goals/wrong-goal"]').exists()).toBe(false)
+  })
 })
 
 describe('PhaseDetailView 分页专项', () => {

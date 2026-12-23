@@ -42,6 +42,8 @@ export interface OverviewSummary {
   activeGoalCount: number | null
   inProgressPhaseCount: number | null
   pendingRecordCount: number | null
+  pendingAcceptanceGoalCount: number | null
+  pendingItemCount: number | null
   pendingAcceptancePhaseCount: number | null
   todayBlockedCount: number | null
   loadedGoalCount: number
@@ -60,10 +62,10 @@ export interface SummaryCard {
   label: string
   value: number | null
   hint: string
-  to: string
+  to?: string
   loading: boolean
   unavailable: boolean
-  icon: 'target' | 'layers' | 'records' | 'phases'
+  icon: 'target' | 'layers' | 'records' | 'phases' | 'blocked'
 }
 
 export function getTodayBlockedRecords(schedule: ScheduleResponse | null, today: string): ExecutionRecordItem[] {
@@ -91,6 +93,19 @@ export function deriveOverviewSummary(input: OverviewSummaryInput): OverviewSumm
     ? groups.reduce((sum, group) => sum + (group.total ?? 0), 0)
     : null
   const activeGroup = input.goalGroups.ACTIVE
+  const pendingAcceptanceGroup = input.goalGroups.PENDING_ACCEPTANCE
+  const pendingRecordCount =
+    input.pendingRecordsLoading || input.pendingRecordsError
+      ? null
+      : input.pendingRecordsTotal
+  const pendingAcceptanceGoalCount =
+    pendingAcceptanceGroup.loading || pendingAcceptanceGroup.error
+      ? null
+      : pendingAcceptanceGroup.total
+  const pendingItemCount =
+    pendingRecordCount !== null && pendingAcceptanceGoalCount !== null
+      ? pendingRecordCount + pendingAcceptanceGoalCount
+      : null
 
   return {
     activeGoalCount:
@@ -100,10 +115,9 @@ export function deriveOverviewSummary(input: OverviewSummaryInput): OverviewSumm
     inProgressPhaseCount: phaseScopeReady
       ? loadedGoals.filter((goal) => goal.currentPhase?.status === 'ACTIVE').length
       : null,
-    pendingRecordCount:
-      input.pendingRecordsLoading || input.pendingRecordsError
-        ? null
-        : input.pendingRecordsTotal,
+    pendingRecordCount,
+    pendingAcceptanceGoalCount,
+    pendingItemCount,
     pendingAcceptancePhaseCount: phaseScopeReady
       ? loadedGoals.filter((goal) => goal.currentPhase?.status === 'PENDING_ACCEPTANCE').length
       : null,
@@ -244,7 +258,7 @@ function scoreDraft(draft: CandidateDraft, today: string): number {
 
 /**
  * Builds an explainable recommendation list from first-screen data only:
- * loaded GoalListItem rows, today's schedule, and today's pending records.
+ * loaded GoalListItem rows, today's schedule, and all loaded PENDING records.
  * It never writes back to goals, tasks, plans, or priorities.
  */
 export function buildNextActionCandidates(input: NextActionInput): NextActionRecommendation[] {
