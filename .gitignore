@@ -24,6 +24,7 @@ data/
 apps/server/data/
 playwright-report/
 test-results/
+/test-results-*/
 *.log
 npm-debug.log*
 pnpm-debug.log*
@@ -35,6 +36,7 @@ pnpm-debug.log*
 
 # local documentation (kept on this device only)
 docs/
+/PHASE_4B_1_RESPONSIVE_AUDIT_REPORT.md
 
 # tooling
 .eslintcache
