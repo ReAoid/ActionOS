@@ -755,8 +755,10 @@ describe('TaskDetailView 关联导航与操作条件', () => {
     expect(wrapper.text()).toContain('学习目标')
     expect(wrapper.text()).toContain('目标已删除')
     expect(wrapper.text()).toContain('所属目标已软删除，无法进入 Working Plan 修改定义')
-    // 阶段未被删除，仍保留导航。
-    expect(wrapper.find('a[href="/goals/goal-1/phases/phase-1"]').exists()).toBe(true)
+    // 阶段自身虽未删除，但所属目标删除后阶段详情同样不可用，不能保留死链。
+    expect(wrapper.find('a[href="/goals/goal-1/phases/phase-1"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('基础阶段')
+    expect(wrapper.text()).not.toContain('阶段已删除')
   })
 
   it('F15: 阶段已软删除时不显示可用阶段链接', async () => {

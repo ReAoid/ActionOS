@@ -115,6 +115,7 @@ const isRemoved = computed(() => Boolean(task.value?.removedFromPlanAt))
 const canAct = computed(() => Boolean(task.value && !isDeleted.value && !isRemoved.value))
 const goalDeleted = computed(() => Boolean(task.value?.goal.deletedAt))
 const phaseDeleted = computed(() => Boolean(task.value?.phase?.deletedAt))
+const canOpenPhase = computed(() => !goalDeleted.value && !phaseDeleted.value)
 const lifecycle = computed(() => {
   const status = task.value?.status
   return {
@@ -602,8 +603,8 @@ onBeforeUnmount(() => {
             <RouterLink v-if="!goalDeleted" :to="routes.goalDetail(task.goalId)"><Target :size="15" aria-hidden="true" />{{ task.goal.title }}</RouterLink>
             <span v-else class="deleted-link"><Target :size="15" aria-hidden="true" />{{ task.goal.title }}<span class="badge badge-danger">目标已删除</span></span>
             <template v-if="task.phase">
-              <RouterLink v-if="!phaseDeleted" :to="routes.phaseDetail(task.goalId, task.phase.id)"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}</RouterLink>
-              <span v-else class="deleted-link"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}<span class="badge badge-danger">阶段已删除</span></span>
+              <RouterLink v-if="canOpenPhase" :to="routes.phaseDetail(task.goalId, task.phase.id)"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}</RouterLink>
+              <span v-else class="deleted-link"><ListChecks :size="15" aria-hidden="true" />{{ task.phase.sequence }} · {{ task.phase.name }}<span class="badge badge-danger">{{ phaseDeleted ? '阶段已删除' : '目标已删除' }}</span></span>
             </template>
             <span v-else>无阶段任务</span>
             <span class="mono tiny">ID {{ task.id }}</span>
@@ -658,8 +659,8 @@ onBeforeUnmount(() => {
                 <dt>阶段</dt>
                 <dd>
                   <template v-if="task.phase">
-                    <template v-if="!phaseDeleted"><RouterLink :to="routes.phaseDetail(task.goalId, task.phase.id)">{{ task.phase.name }}</RouterLink></template>
-                    <template v-else><span>{{ task.phase.name }}</span> <span class="badge badge-danger">阶段已删除</span></template>
+                    <template v-if="canOpenPhase"><RouterLink :to="routes.phaseDetail(task.goalId, task.phase.id)">{{ task.phase.name }}</RouterLink></template>
+                    <template v-else><span>{{ task.phase.name }}</span> <span class="badge badge-danger">{{ phaseDeleted ? '阶段已删除' : '目标已删除' }}</span></template>
                     <StatusBadge :status="task.phase.status" :label="phaseStatusLabel(task.phase.status)" />
                   </template>
                   <template v-else>无阶段</template>

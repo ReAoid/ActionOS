@@ -449,9 +449,13 @@ test('任务详情场景五：目标或阶段软删除后关联导航降级', as
   await gotoTaskDetail(page, taskWithDeletedGoal.id, goalDeletedTitle)
   await expect(page.locator(`a[href="/goals/${goalDeleted.goalId}"]`)).toHaveCount(0)
   await expect(page.locator(`a[href="/goals/${goalDeleted.goalId}/plan"]`)).toHaveCount(0)
+  await expect(
+    page.locator(`a[href="/goals/${goalDeleted.goalId}/phases/${goalDeleted.phases[0]!.id}"]`),
+  ).toHaveCount(0)
   await expect(page.getByText('目标已删除', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('所属目标已软删除，无法进入 Working Plan 修改定义。')).toBeVisible()
   await expect(page.getByText(`已删除目标 ${stamp}`).first()).toBeVisible()
+  await expect(page.getByText(`已删除目标阶段 ${stamp}`).first()).toBeVisible()
 
   const phaseDeletedTitle = `阶段删除任务 ${stamp}`
   const goalWithDeletedPhase = await seedGoal(request, {
