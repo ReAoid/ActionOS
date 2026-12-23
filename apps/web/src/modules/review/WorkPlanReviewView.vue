@@ -10,18 +10,21 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FilePenLine,
   Layers3,
   ListChecks,
+  ListTree,
   LoaderCircle,
   Maximize,
+  Network,
   Sparkles,
   Target,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-vue-next'
-import type { PhaseDefinition, TaskDefinition, WorkingPlan } from '@actionos/schemas'
+import type { TaskDefinition, WorkingPlan } from '@actionos/schemas'
 import { api, ApiError, errorMessage } from '../../shared/api/client'
 import type {
   GoalOverview,
@@ -47,6 +50,15 @@ import {
   priorityLabel,
   taskStatusLabel,
 } from '../../shared/utils/format'
+import { routes } from '../../shared/utils/routes'
+import ReviewListView from './components/ReviewListView.vue'
+import type {
+  ReviewDependencyEdge as DependencyEdge,
+  ReviewGroup,
+  ReviewSelectedNode as SelectedNode,
+  ReviewTaskLink as TaskLink,
+  ReviewTaskNode as TaskNode,
+} from './reviewTypes'
 
 const route = useRoute()
 const app = useAppStore()
@@ -58,36 +70,6 @@ const workspace = ref<Workspace | null>(null)
 const overview = ref<GoalOverview | null>(null)
 const reviewView = ref<WorkPlanReviewView>({ review: null, stale: false, staleReason: null })
 const plan = computed<WorkingPlan | null>(() => workspace.value?.plan ?? null)
-
-interface TaskNode {
-  task: TaskDefinition
-  runtime: GoalOverview['tasks'][number] | null
-}
-
-interface ReviewGroup {
-  id: string
-  pseudo: boolean
-  phase: PhaseDefinition | null
-  runtime: GoalOverview['phases'][number] | null
-  tasks: TaskNode[]
-}
-
-interface DependencyEdge {
-  id: string
-  from: string
-  to: string
-}
-
-interface TaskLink {
-  id: string
-  title: string
-  status: GoalOverview['tasks'][number]['status'] | null
-}
-
-interface SelectedNode {
-  kind: WorkPlanReviewNodeType
-  id: string
-}
 
 const taskRuntimeById = computed(() => new Map((overview.value?.tasks ?? []).map((task) => [task.id, task])))
 const phaseRuntimeById = computed(() => new Map((overview.value?.phases ?? []).map((phase) => [phase.id, phase])))
@@ -184,6 +166,8 @@ const selectedNode = ref<SelectedNode | null>(null)
 const selectedFindingId = ref<string | null>(null)
 const collapsedGroupIds = ref<Set<string>>(new Set())
 const expandedTaskIds = ref<Set<string>>(new Set())
+const viewMode = ref<'graph' | 'list'>('graph')
+const listViewRef = ref<InstanceType<typeof ReviewListView> | null>(null)
 
 const selectedPhase = computed(() =>
   selectedNode.value?.kind === 'PHASE' ? phaseById.value.get(selectedNode.value.id) ?? null : null,
@@ -203,6 +187,12 @@ const selectedPrerequisites = computed(() =>
 const selectedDependents = computed(() =>
   selectedTask.value ? dependentsByTask.value.get(selectedTask.value.id) ?? [] : [],
 )
+const detailPanelLabel = computed(() => {
+  if (selectedNode.value?.kind === 'GOAL') return `节点详情：Goal ${plan.value?.goal.title ?? ''}`.trim()
+  if (selectedNode.value?.kind === 'PHASE') return `节点详情：Phase ${selectedPhase.value?.name ?? ''}`.trim()
+  if (selectedNode.value?.kind === 'TASK') return `节点详情：Task ${selectedTask.value?.title ?? ''}`.trim()
+  return '节点详情'
+})
 
 function isSelected(kind: WorkPlanReviewNodeType, id: string): boolean {
   return selectedNode.value?.kind === kind && selectedNode.value.id === id
@@ -380,13 +370,17 @@ function setTaskEl(id: string, el: unknown) {
 
 async function focusNode(kind: WorkPlanReviewNodeType, id: string, findingId: string | null = null) {
   if (kind === 'TASK') {
-    const phaseId = taskById.value.get(id)?.phaseId ?? null
-    if (phaseId && collapsedGroupIds.value.has(phaseId)) toggleGroup(phaseId)
+    const group = reviewGroups.value.find((candidate) => candidate.tasks.some((node) => node.task.id === id))
+    if (group && collapsedGroupIds.value.has(group.id)) toggleGroup(group.id)
   }
   selectedNode.value = { kind, id }
   selectedFindingId.value = findingId
   await nextTick()
   scheduleMeasure()
+  if (viewMode.value === 'list') {
+    listViewRef.value?.scrollToNode(kind, id)
+    return
+  }
   const element = kind === 'GOAL' ? goalEl.value : kind === 'PHASE' ? phaseEls.get(id) : taskEls.get(id)
   element?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
 }
@@ -539,6 +533,7 @@ function setupObservers() {
 }
 
 function onWindowResize() {
+  if (viewMode.value !== 'graph') return
   if (fitMode.value) fitToWidth()
   scheduleMeasure()
 }
@@ -697,7 +692,22 @@ async function importReview() {
 
 watch(scale, () => scheduleMeasure())
 
+watch(viewMode, async (mode) => {
+  await nextTick()
+  if (mode === 'graph') {
+    setupObservers()
+    fitToWidth()
+    scheduleMeasure()
+  } else {
+    teardownObservers()
+    arrows.value = []
+  }
+})
+
 onMounted(() => {
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 640px)').matches) {
+    viewMode.value = 'list'
+  }
   window.addEventListener('resize', onWindowResize)
   void load()
 })
@@ -734,7 +744,28 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="review-toolbar card">
-        <div class="review-toolbar-group">
+        <div class="review-toolbar-group" role="group" aria-label="审阅视图">
+          <span class="toolbar-label">视图</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="viewMode === 'graph' ? 'btn-primary' : 'btn-secondary'"
+            :aria-pressed="viewMode === 'graph'"
+            @click="viewMode = 'graph'"
+          >
+            <Network :size="15" aria-hidden="true" />图形视图
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="viewMode === 'list' ? 'btn-primary' : 'btn-secondary'"
+            :aria-pressed="viewMode === 'list'"
+            @click="viewMode = 'list'"
+          >
+            <ListTree :size="15" aria-hidden="true" />列表视图
+          </button>
+        </div>
+        <div v-show="viewMode === 'graph'" class="review-toolbar-group">
           <span class="toolbar-label">缩放</span>
           <button type="button" class="btn btn-secondary btn-sm btn-icon" :disabled="scale <= MIN_SCALE" aria-label="缩小画布" @click="zoomOut">
             <ZoomOut :size="16" aria-hidden="true" />
@@ -814,7 +845,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="review-shell" :class="{ 'has-panel': Boolean(selectedNode) }">
-        <div ref="viewportRef" class="review-viewport" aria-label="WorkPlan 全量审阅画布">
+        <div v-if="viewMode === 'graph'" ref="viewportRef" class="review-viewport" aria-label="WorkPlan 全量审阅画布">
           <div class="review-stage" :style="{ width: `${stageWidth}px`, height: `${stageHeight}px` }">
             <div ref="canvasRef" class="review-canvas" :style="{ width: `${BASE_WIDTH}px`, transform: `scale(${scale})` }">
               <svg
@@ -826,10 +857,10 @@ onBeforeUnmount(() => {
               >
                 <defs>
                   <marker id="review-arrowhead" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-                    <path d="M 0 0 L 9 4 L 0 8 z" fill="#4c8b7f" />
+                    <path d="M 0 0 L 9 4 L 0 8 z" class="review-arrowhead" />
                   </marker>
                   <marker id="review-arrowhead-related" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-                    <path d="M 0 0 L 9 4 L 0 8 z" fill="#c2410c" />
+                    <path d="M 0 0 L 9 4 L 0 8 z" class="review-arrowhead related" />
                   </marker>
                 </defs>
                 <path
@@ -847,20 +878,21 @@ onBeforeUnmount(() => {
 
               <article
                 ref="goalEl"
-                class="review-node goal-node"
+                class="review-node goal-node hierarchy-node hierarchy-node--goal"
                 :class="{
                   selected: isSelected('GOAL', plan.goal.id),
                   'has-findings': nodeFindings('GOAL', plan.goal.id).length > 0,
                 }"
                 role="button"
                 tabindex="0"
+                :aria-pressed="isSelected('GOAL', plan.goal.id)"
                 :aria-label="`查看目标 ${plan.goal.title} 的详细内容`"
                 @click="selectNode('GOAL', plan.goal.id)"
                 @keydown.enter.prevent="selectNode('GOAL', plan.goal.id)"
                 @keydown.space.prevent="selectNode('GOAL', plan.goal.id)"
               >
                 <div class="node-head">
-                  <span class="node-kind"><Target :size="14" aria-hidden="true" />Goal</span>
+                  <span class="node-kind hierarchy-kind hierarchy-kind--goal"><Target :size="14" aria-hidden="true" />Goal</span>
                   <div class="badge-row">
                     <StatusBadge :status="overview.goal.status" :label="goalStatusLabel(overview.goal.status)" />
                     <span class="badge badge-neutral">{{ priorityLabel(overview.goal.priority) }}优先级</span>
@@ -899,7 +931,7 @@ onBeforeUnmount(() => {
                 <div v-for="group in reviewGroups" :key="group.id" class="phase-wrap">
                   <article
                     :ref="(el) => group.phase && setPhaseEl(group.phase.id, el)"
-                    class="review-node phase-node"
+                    class="review-node phase-node hierarchy-node hierarchy-node--phase"
                     :class="{
                       selected: Boolean(group.phase) && isSelected('PHASE', group.phase!.id),
                       collapsed: isGroupCollapsed(group.id),
@@ -908,13 +940,17 @@ onBeforeUnmount(() => {
                     }"
                     :role="group.pseudo ? undefined : 'button'"
                     :tabindex="group.pseudo ? undefined : 0"
+                    :aria-pressed="group.phase ? isSelected('PHASE', group.phase.id) : undefined"
                     :aria-label="group.phase ? `查看阶段 ${group.phase.name} 的详细内容` : undefined"
                     @click="selectGroup(group)"
                     @keydown.enter.prevent="selectGroup(group)"
                     @keydown.space.prevent="selectGroup(group)"
                   >
                     <div class="node-head">
-                      <span class="node-kind">
+                      <span
+                        class="node-kind hierarchy-kind"
+                        :class="group.phase ? 'hierarchy-kind--phase' : 'hierarchy-kind--unphased'"
+                      >
                         <template v-if="group.phase">
                           <Layers3 :size="14" aria-hidden="true" />Phase {{ group.phase.sequence }}
                         </template>
@@ -993,7 +1029,7 @@ onBeforeUnmount(() => {
                           v-for="taskNode in group.tasks"
                           :key="taskNode.task.id"
                           :ref="(el) => setTaskEl(taskNode.task.id, el)"
-                          class="review-node task-node"
+                          class="review-node task-node hierarchy-node hierarchy-node--task"
                           :class="{
                             selected: isSelected('TASK', taskNode.task.id),
                             expanded: isTaskExpanded(taskNode.task.id),
@@ -1001,13 +1037,14 @@ onBeforeUnmount(() => {
                           }"
                           role="button"
                           tabindex="0"
+                          :aria-pressed="isSelected('TASK', taskNode.task.id)"
                           :aria-label="`查看任务 ${taskNode.task.title} 的详细内容`"
                           @click.stop="selectNode('TASK', taskNode.task.id)"
                           @keydown.enter.stop.prevent="selectNode('TASK', taskNode.task.id)"
                           @keydown.space.stop.prevent="selectNode('TASK', taskNode.task.id)"
                         >
                           <div class="node-head task-head">
-                            <span class="node-kind"><ListChecks :size="13" aria-hidden="true" />Task</span>
+                            <span class="node-kind hierarchy-kind hierarchy-kind--task"><ListChecks :size="13" aria-hidden="true" />Task</span>
                             <div class="badge-row">
                               <StatusBadge
                                 v-if="taskNode.runtime"
@@ -1084,7 +1121,24 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <aside v-if="selectedNode" class="review-detail card" aria-label="节点详情">
+        <ReviewListView
+          v-else
+          ref="listViewRef"
+          :goal="plan.goal"
+          :review-groups="reviewGroups"
+          :overview="overview"
+          :selected-node="selectedNode"
+          :collapsed-group-ids="collapsedGroupIds"
+          :expanded-task-ids="expandedTaskIds"
+          :prerequisites-by-task="prerequisitesByTask"
+          :findings-by-node="findingsByNode"
+          @select="selectNode"
+          @toggle-group="toggleGroup"
+          @toggle-task="toggleTask"
+          @open-finding="openFirstFinding"
+        />
+
+        <aside v-if="selectedNode" class="review-detail card" :aria-label="detailPanelLabel">
           <div class="detail-top">
             <p class="eyebrow" style="margin: 0">节点详情</p>
             <button type="button" class="icon-button" aria-label="关闭节点详情" @click="selectedNode = null">
@@ -1093,11 +1147,16 @@ onBeforeUnmount(() => {
           </div>
 
           <template v-if="selectedNode.kind === 'GOAL'">
-            <span class="node-kind"><Target :size="14" aria-hidden="true" />Goal</span>
+            <span class="node-kind hierarchy-kind hierarchy-kind--goal"><Target :size="14" aria-hidden="true" />Goal</span>
             <h2 class="detail-title">{{ plan.goal.title }}</h2>
             <div class="badge-row detail-badges">
               <StatusBadge :status="overview.goal.status" :label="goalStatusLabel(overview.goal.status)" />
               <span class="badge badge-neutral">{{ priorityLabel(overview.goal.priority) }}优先级</span>
+            </div>
+            <div class="detail-links">
+              <RouterLink :to="routes.goalDetail(plan.goal.id)" class="btn btn-secondary btn-sm">
+                <ExternalLink :size="14" aria-hidden="true" />打开目标详情
+              </RouterLink>
             </div>
             <div class="detail-field">
               <span class="node-label">目标描述</span>
@@ -1120,7 +1179,7 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="selectedNode.kind === 'PHASE' && selectedPhase">
-            <span class="node-kind"><Layers3 :size="14" aria-hidden="true" />Phase {{ selectedPhase.sequence }}</span>
+            <span class="node-kind hierarchy-kind hierarchy-kind--phase"><Layers3 :size="14" aria-hidden="true" />Phase {{ selectedPhase.sequence }}</span>
             <h2 class="detail-title">{{ selectedPhase.name }}</h2>
             <div class="badge-row detail-badges">
               <StatusBadge
@@ -1130,6 +1189,16 @@ onBeforeUnmount(() => {
               />
               <span v-else class="badge badge-neutral">草稿 · 未进入运行时</span>
               <span class="badge badge-neutral">{{ phaseGroups.find((group) => group.id === selectedPhase?.id)?.tasks.length ?? 0 }} 个任务</span>
+            </div>
+            <div class="detail-links">
+              <RouterLink
+                v-if="selectedPhaseRuntime"
+                :to="routes.phaseDetail(goalId, selectedPhase.id)"
+                class="btn btn-secondary btn-sm"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />打开阶段详情
+              </RouterLink>
+              <p v-else class="detail-link-note">草稿阶段尚未进入当前正式计划，暂无阶段详情页可打开。</p>
             </div>
             <div class="detail-field">
               <span class="node-label">阶段描述</span>
@@ -1161,7 +1230,7 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="selectedNode.kind === 'TASK' && selectedTask">
-            <span class="node-kind"><ListChecks :size="14" aria-hidden="true" />Task</span>
+            <span class="node-kind hierarchy-kind hierarchy-kind--task"><ListChecks :size="14" aria-hidden="true" />Task</span>
             <h2 class="detail-title">{{ selectedTask.title }}</h2>
             <div class="badge-row detail-badges">
               <StatusBadge
@@ -1172,6 +1241,16 @@ onBeforeUnmount(() => {
               <span v-else class="badge badge-neutral">草稿 · 未进入运行时</span>
               <span v-if="selectedTaskRuntime" class="badge badge-neutral">{{ priorityLabel(selectedTaskRuntime.priority) }}优先级</span>
               <span class="badge badge-neutral">{{ selectedTask.phaseId ? phaseById.get(selectedTask.phaseId)?.name ?? '未知阶段' : '无阶段' }}</span>
+            </div>
+            <div class="detail-links">
+              <RouterLink
+                v-if="selectedTaskRuntime"
+                :to="routes.taskDetail(selectedTask.id)"
+                class="btn btn-secondary btn-sm"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />打开任务详情
+              </RouterLink>
+              <p v-else class="detail-link-note">草稿任务尚未进入当前正式计划，暂无任务详情页可打开。</p>
             </div>
             <div class="detail-field">
               <span class="node-label">任务描述</span>
@@ -1263,10 +1342,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="review-legend">
-        <span class="legend-item"><span class="legend-line solid" aria-hidden="true"></span>实线连接：Goal → Phase → Task 的归属关系</span>
-        <span class="legend-item"><span class="legend-arrow" aria-hidden="true">→</span>带箭头的曲线：真实任务依赖（前置任务 → 依赖它的任务）</span>
+        <span v-if="viewMode === 'graph'" class="legend-item"><span class="legend-line solid" aria-hidden="true"></span>实线连接：Goal → Phase → Task 的归属关系</span>
+        <span v-else class="legend-item"><span class="legend-arrow" aria-hidden="true">≡</span>列表视图：纵向展示 Goal → Phase → Task 归属，不绘制依赖箭头</span>
+        <span v-if="viewMode === 'graph'" class="legend-item"><span class="legend-arrow" aria-hidden="true">→</span>带箭头的曲线：真实任务依赖（前置任务 → 依赖它的任务）</span>
         <span class="legend-item"><span class="severity-dot severity-high" aria-hidden="true"></span>AI 审查发现标记（按严重程度着色）</span>
-        <span class="legend-item muted">不根据阶段顺序或卡片排列推断依赖；本页只读，不修改任何计划数据。</span>
+        <span class="legend-item muted">不根据阶段顺序或卡片排列推断阶段依赖或任务依赖；本页只读，不修改任何计划数据。</span>
       </div>
     </template>
 
@@ -1370,8 +1450,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem 1.25rem;
-  padding: 0.7rem 0.9rem;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-sm) var(--space-md);
   position: sticky;
   top: 0.25rem;
   z-index: 5;
@@ -1383,7 +1463,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--space-xs);
 }
 
 .toolbar-label {
@@ -1521,7 +1601,7 @@ onBeforeUnmount(() => {
 
 .review-shell {
   display: flex;
-  gap: 1rem;
+  gap: var(--space-md);
   align-items: stretch;
   min-width: 0;
 }
@@ -1561,10 +1641,18 @@ onBeforeUnmount(() => {
 
 .dependency-arrow {
   fill: none;
-  stroke: #4c8b7f;
+  stroke: var(--color-primary-strong);
   stroke-width: 2;
-  opacity: 0.72;
+  opacity: 0.82;
   transition: opacity 160ms ease, stroke 160ms ease;
+}
+
+.review-arrowhead {
+  fill: var(--color-primary-strong);
+}
+
+.review-arrowhead.related {
+  fill: var(--color-accent-strong);
 }
 
 .dependency-arrow.related {
@@ -1580,22 +1668,11 @@ onBeforeUnmount(() => {
 .review-node {
   position: relative;
   z-index: 1;
-  min-width: 0;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 8px 22px rgba(15, 61, 58, 0.07);
-  transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
   outline-offset: 4px;
 }
 
-.review-node:hover {
+.review-node:hover:not(.selected) {
   border-color: var(--color-border-strong);
-}
-
-.review-node.selected {
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.2), 0 10px 26px rgba(15, 61, 58, 0.1);
 }
 
 .review-node.has-findings {
@@ -1613,8 +1690,7 @@ onBeforeUnmount(() => {
 .goal-node {
   max-width: 880px;
   margin: 0 auto;
-  padding: 1.1rem 1.25rem 1rem;
-  border-top: 4px solid var(--color-primary-strong);
+  padding: var(--space-md) var(--space-lg);
   background: linear-gradient(180deg, #ffffff 0%, #f8fcfb 100%);
 }
 
@@ -1692,11 +1768,11 @@ onBeforeUnmount(() => {
 }
 
 .phase-node {
-  padding: 1rem 1.15rem 1.1rem;
+  padding: var(--space-md) var(--space-lg);
 }
 
 .phase-node.collapsed {
-  padding-bottom: 0.85rem;
+  padding-bottom: var(--space-sm);
 }
 
 .phase-node.unphased-node {
@@ -1717,7 +1793,7 @@ onBeforeUnmount(() => {
 .task-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
-  gap: 0.8rem;
+  gap: var(--space-sm);
   align-items: start;
 }
 
@@ -1732,10 +1808,7 @@ onBeforeUnmount(() => {
 }
 
 .task-node {
-  padding: 0.75rem 0.8rem;
-  border-radius: var(--radius-md);
-  box-shadow: 0 4px 12px rgba(15, 61, 58, 0.05);
-  background: var(--color-surface);
+  padding: var(--space-sm) var(--space-md);
   cursor: pointer;
 }
 
@@ -1777,17 +1850,6 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.4rem;
-}
-
-.node-kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.68rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--color-primary-strong);
 }
 
 .node-label {
@@ -1870,42 +1932,6 @@ onBeforeUnmount(() => {
   color: var(--color-primary-strong);
 }
 
-.finding-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.16rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid #f1c68b;
-  background: #fff8ec;
-  color: #8a4b08;
-  font-size: 0.7rem;
-  font-weight: 700;
-  line-height: 1.4;
-}
-
-.finding-chip.compact {
-  padding: 0.16rem 0.4rem;
-}
-
-.finding-chip.severity-high {
-  border-color: #f0b5b5;
-  background: #fef2f2;
-  color: #b91c1c;
-}
-
-.finding-chip.severity-medium {
-  border-color: #f1d08f;
-  background: #fffbeb;
-  color: #92400e;
-}
-
-.finding-chip.severity-low {
-  border-color: #b9dff1;
-  background: #f0f9ff;
-  color: #075985;
-}
-
 .review-detail {
   flex: 0 0 340px;
   width: 340px;
@@ -1914,7 +1940,7 @@ onBeforeUnmount(() => {
   top: 4rem;
   max-height: clamp(560px, calc(100vh - 280px), 960px);
   overflow: auto;
-  padding: 1rem;
+  padding: var(--space-md);
 }
 
 .detail-top {
@@ -1933,6 +1959,25 @@ onBeforeUnmount(() => {
 
 .detail-badges {
   margin-top: 0.5rem;
+}
+
+.detail-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+}
+
+.detail-link-note {
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-left: 3px solid var(--color-border-strong);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--color-surface-soft);
+  color: var(--color-muted-foreground);
+  font-size: 0.78rem;
+  line-height: 1.5;
 }
 
 .detail-field {

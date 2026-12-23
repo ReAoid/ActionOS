@@ -454,7 +454,7 @@ function onConfirmConflict(key: number) {
     <div v-if="batchFromRoute" class="notice-bar" role="status">
       <span><strong>同任务跨日期批量确认：</strong>只选择「{{ tasks.find((task) => task.id === filters.taskId)?.title ?? '当前任务' }}」的 PENDING 记录，每条可独立设置结果。</span>
       <div class="cluster">
-        <button type="button" class="btn btn-sm btn-secondary" @click="selectAllEligible">选择本页全部待确认</button>
+        <button type="button" class="btn btn-sm btn-secondary" :disabled="eligibleCount === 0" @click="selectAllEligible">选择本页全部待确认</button>
         <button type="button" class="btn btn-sm btn-ghost" @click="clearFilters">退出批量模式</button>
       </div>
     </div>

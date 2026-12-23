@@ -12,7 +12,8 @@ import {
 import type { ExecutionRecordItem, ScheduleResponse } from '../../../shared/api/types'
 import ErrorBlock from '../../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../../shared/components/LoadingBlock.vue'
-import { formatShortDate, shortResultLabel } from '../../../shared/utils/format'
+import ResultBadge from '../../../shared/components/ResultBadge.vue'
+import { formatShortDate } from '../../../shared/utils/format'
 import { routes } from '../../../shared/utils/routes'
 
 const props = defineProps<{
@@ -97,13 +98,7 @@ const hiddenItemCount = computed(() => Math.max(0, (props.schedule?.items.length
             </div>
             <div class="digest-row-side">
               <span v-if="item.status === 'PENDING'" class="badge badge-pending">待确认</span>
-              <span
-                v-else
-                class="badge"
-                :class="item.result === 0 ? 'badge-warning' : item.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'"
-              >
-                {{ shortResultLabel(item.result) }}
-              </span>
+              <ResultBadge v-else :result="item.result" />
               <RouterLink :to="routes.recordDetail(item.id)" class="text-link small">查看记录</RouterLink>
             </div>
           </li>
@@ -127,7 +122,7 @@ const hiddenItemCount = computed(() => Math.max(0, (props.schedule?.items.length
               <RouterLink :to="routes.recordDetail(record.id)" class="blocked-title">{{ record.taskTitle }}</RouterLink>
               <p class="blocked-reason">{{ record.blocker || '尝试了，但没有有效成果。' }}</p>
             </div>
-            <span class="badge badge-warning">0%</span>
+            <ResultBadge :result="0" />
           </li>
         </ul>
         <p v-else class="blocked-empty">

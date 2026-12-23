@@ -14,4 +14,13 @@ describe('StatusBadge', () => {
     expect(wrapper.text()).toBe('ACCEPTED')
     expect(wrapper.classes()).toContain('badge-success')
   })
+
+  it('进行中状态使用 primary 系的 active 语义色', () => {
+    const active = mount(StatusBadge, { props: { status: 'ACTIVE', label: '进行中' } })
+    expect(active.text()).toBe('进行中')
+    expect(active.classes()).toContain('badge-active')
+
+    const inProgress = mount(StatusBadge, { props: { status: 'IN_PROGRESS', label: '进行中' } })
+    expect(inProgress.classes()).toContain('badge-active')
+  })
 })

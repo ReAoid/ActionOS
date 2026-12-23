@@ -3,7 +3,8 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ArrowRight, Check, History, LoaderCircle, RotateCcw, Trash2 } from 'lucide-vue-next'
 import type { ExecutionRecordItem } from '../../../shared/api/types'
-import { formatShortDate, priorityLabel, recordStatusLabel, shortResultLabel, taskStatusLabel } from '../../../shared/utils/format'
+import ResultBadge from '../../../shared/components/ResultBadge.vue'
+import { formatShortDate, priorityLabel, recordStatusLabel, taskStatusLabel } from '../../../shared/utils/format'
 import { routes } from '../../../shared/utils/routes'
 
 const props = withDefaults(defineProps<{
@@ -30,7 +31,6 @@ const emit = defineEmits<{
 
 const canConfirm = computed(() => props.record.status === 'PENDING' && !props.record.deletedAt)
 const restoring = computed(() => props.restoringId === props.record.id)
-const resultText = computed(() => props.record.result === null ? '尚未确认' : shortResultLabel(props.record.result))
 const actualText = computed(() => {
   const record = props.record
   if (record.result === null) return '等待你确认执行结果'
@@ -86,7 +86,7 @@ const actualText = computed(() => {
         </div>
         <div class="badge-row record-badges">
           <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
-          <span class="badge" :class="record.result === null ? 'badge-neutral' : record.result === 0 ? 'badge-warning' : record.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'">{{ resultText }}</span>
+          <ResultBadge :result="record.result" :label="record.result === null ? '尚未确认' : undefined" />
           <span v-if="record.source === 'MANUAL'" class="badge badge-info">手动补录</span>
           <span v-if="record.deletedAt" class="badge badge-danger">已软删除</span>
         </div>

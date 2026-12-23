@@ -4,14 +4,9 @@ import { RouterLink } from 'vue-router'
 import type { ExecutionRecordItem, Task, TaskListItem } from '../../../shared/api/types'
 import ErrorBlock from '../../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../../shared/components/LoadingBlock.vue'
+import ResultBadge from '../../../shared/components/ResultBadge.vue'
 import StatusBadge from '../../../shared/components/StatusBadge.vue'
-import {
-  formatDate,
-  recordStatusLabel,
-  resultLabel,
-  shortResultLabel,
-  taskStatusLabel,
-} from '../../../shared/utils/format'
+import { formatDate, recordStatusLabel, resultLabel, taskStatusLabel } from '../../../shared/utils/format'
 import { routes } from '../../../shared/utils/routes'
 
 interface PhaseExecutionRegionState {
@@ -52,10 +47,6 @@ function snapshotTitle(record: ExecutionRecordItem): string {
   return record.taskSnapshot?.title || record.taskTitle || '已不存在的任务'
 }
 
-function latestText(latest: NonNullable<TaskListItem['latestExecution']>): string {
-  const date = latest.recordDate ? formatDate(latest.recordDate) : '无记录日期'
-  return `${date} · ${shortResultLabel(latest.result)}`
-}
 </script>
 
 <template>
@@ -102,7 +93,7 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
               </div>
               <div class="meta-line">
                 <span>{{ record.recordDate ? formatDate(record.recordDate) : '无记录日期' }}</span>
-                <span>{{ resultLabel(record.result) }}</span>
+                <ResultBadge :result="record.result" :label="resultLabel(record.result)" />
               </div>
               <p v-if="record.actualContent" class="small muted item-text">{{ record.actualContent }}</p>
               <p v-if="record.result === 0 && record.blocker" class="small item-text">
@@ -152,7 +143,7 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
               </div>
               <div class="meta-line">
                 <span>{{ record.recordDate ? formatDate(record.recordDate) : '无记录日期' }}</span>
-                <span>{{ resultLabel(record.result) }}</span>
+                <ResultBadge :result="record.result" :label="resultLabel(record.result)" />
               </div>
               <p v-if="record.blocker" class="small item-text"><strong>Blocker：</strong>{{ record.blocker }}</p>
               <p v-else class="small muted item-text">这条历史记录没有填写 Blocker 说明。</p>
@@ -212,7 +203,7 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
               </div>
               <div class="meta-line">
                 <span>{{ record.recordDate ? formatDate(record.recordDate) : '无记录日期' }}</span>
-                <span>{{ resultLabel(record.result) }}</span>
+                <ResultBadge :result="record.result" :label="resultLabel(record.result)" />
               </div>
               <div class="cluster item-links">
                 <RouterLink :to="routes.recordDetail(record.id)" class="text-link tiny">查看执行记录</RouterLink>
@@ -273,7 +264,7 @@ function latestText(latest: NonNullable<TaskListItem['latestExecution']>): strin
               :to="routes.recordDetail(row.latest.id)"
               class="text-link"
             >
-              {{ latestText(row.latest) }}
+              {{ row.latest.recordDate ? formatDate(row.latest.recordDate) : '无记录日期' }} · <ResultBadge :result="row.latest.result" />
             </RouterLink>
             <span v-else class="muted">尚无执行记录</span>
           </div>

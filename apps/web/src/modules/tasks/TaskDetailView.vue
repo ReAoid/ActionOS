@@ -30,6 +30,7 @@ import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import ResultBadge from '../../shared/components/ResultBadge.vue'
 import StatusBadge from '../../shared/components/StatusBadge.vue'
 import { useAppStore } from '../../stores/app'
 import {
@@ -39,7 +40,6 @@ import {
   phaseStatusLabel,
   priorityLabel,
   recordStatusLabel,
-  shortResultLabel,
   taskStatusLabel,
 } from '../../shared/utils/format'
 import { routes } from '../../shared/utils/routes'
@@ -706,7 +706,7 @@ onBeforeUnmount(() => {
                 <li v-for="record in records" :key="record.id" class="execution-row">
                   <div class="grow">
                     <div class="row" style="flex-wrap: wrap">
-                      <RouterLink :to="routes.recordDetail(record.id)" class="execution-title">{{ formatDate(record.recordDate) }} · {{ shortResultLabel(record.result) }}</RouterLink>
+                      <span class="execution-title-line"><RouterLink :to="routes.recordDetail(record.id)" class="execution-title">{{ formatDate(record.recordDate) }} · </RouterLink><ResultBadge :result="record.result" /></span>
                       <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
                       <span v-if="record.source === 'MANUAL'" class="badge badge-info">手动补录</span>
                     </div>
@@ -1068,6 +1068,14 @@ onBeforeUnmount(() => {
 .execution-title {
   font-weight: 700;
   color: var(--color-primary-dark);
+}
+
+.execution-title-line {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  min-width: 0;
 }
 
 .feedback-card {

@@ -21,6 +21,7 @@ import ContextBreadcrumb from '../../shared/components/ContextBreadcrumb.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
 import LoadingBlock from '../../shared/components/LoadingBlock.vue'
+import ResultBadge from '../../shared/components/ResultBadge.vue'
 import StatusBadge from '../../shared/components/StatusBadge.vue'
 import { useAppStore } from '../../stores/app'
 import {
@@ -31,7 +32,6 @@ import {
   priorityLabel,
   recordStatusLabel,
   resultLabel,
-  shortResultLabel,
   taskStatusLabel,
 } from '../../shared/utils/format'
 import { routes } from '../../shared/utils/routes'
@@ -449,7 +449,7 @@ onBeforeUnmount(dispose)
         <div class="record-header-main">
           <div class="badge-row">
             <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
-            <span class="badge" :class="record.result === null ? 'badge-neutral' : record.result === 0 ? 'badge-warning' : record.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'">{{ shortResultLabel(record.result) }}</span>
+            <ResultBadge :result="record.result" />
             <span v-if="record.source === 'MANUAL'" class="badge badge-info">手动补录</span>
             <span v-if="record.deletedAt" class="badge badge-danger">已软删除 · 可恢复</span>
           </div>

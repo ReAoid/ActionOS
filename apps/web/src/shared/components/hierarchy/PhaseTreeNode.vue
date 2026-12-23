@@ -27,7 +27,7 @@ const toggleLabel = computed(() => `${props.collapsed ? '展开' : '折叠'}阶�
 
 <template>
   <section
-    class="phase-node"
+    class="phase-node hierarchy-node hierarchy-node--phase"
     data-testid="phase-node"
     :data-phase-id="phase.id"
     :aria-label="`阶段：${phase.name}`"
@@ -85,9 +85,6 @@ const toggleLabel = computed(() => `${props.collapsed ? '展开' : '折叠'}阶�
 
 <style scoped>
 .phase-node {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
   overflow: hidden;
 }
 

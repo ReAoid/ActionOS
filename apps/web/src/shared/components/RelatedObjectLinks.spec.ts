@@ -27,7 +27,7 @@ describe('RelatedObjectLinks', () => {
     expect(link.attributes('data-to')).toBe('/goals/goal-a')
     expect(link.text()).toContain('目标 A')
     expect(link.text()).toContain('进行中')
-    expect(link.find('.badge').classes()).toContain('badge-info')
+    expect(link.find('.badge').classes()).toContain('badge-active')
     const text = wrapper.get('span.related-text')
     expect(text.text()).toBe('无阶段任务')
     expect(text.find('a').exists()).toBe(false)

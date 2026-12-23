@@ -3,7 +3,8 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Check, CircleAlert, CornerDownRight } from 'lucide-vue-next'
 import type { ExecutionRecordItem } from '../../../shared/api/types'
-import { formatShortDate, priorityLabel, shortResultLabel } from '../../../shared/utils/format'
+import ResultBadge from '../../../shared/components/ResultBadge.vue'
+import { formatShortDate, priorityLabel } from '../../../shared/utils/format'
 import { routes } from '../../../shared/utils/routes'
 import {
   getCompletionCriteriaSummary,
@@ -23,11 +24,6 @@ const goal = computed(() => getGoalLinkState(props.record))
 const phase = computed(() => getPhaseLinkState(props.record))
 const phaseName = computed(() => getPhaseDisplayName(props.record))
 const criteria = computed(() => getCompletionCriteriaSummary(props.record))
-const badgeClass = computed(() => {
-  if (isPending.value) return 'badge-pending'
-  if (isBlocked.value) return 'badge-warning'
-  return props.record.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'
-})
 const timeNote = computed(() => {
   if (isPending.value) {
     return props.record.taskEstimatedDuration ? `${props.record.taskEstimatedDuration} 分钟` : ''
@@ -38,7 +34,6 @@ const batchRoute = computed(() => ({
   path: routes.records(),
   query: { taskId: props.record.taskId, batch: '1' },
 }))
-const resultText = computed(() => shortResultLabel(props.record.result))
 const showBlocker = computed(() => isBlocked.value && Boolean(props.record.blocker))
 const showActualContent = computed(() => !isPending.value && !showBlocker.value && Boolean(props.record.actualContent))
 </script>
@@ -105,7 +100,7 @@ const showActualContent = computed(() => !isPending.value && !showBlocker.value 
             </template>
           </div>
         </div>
-        <span class="badge" :class="badgeClass" data-testid="today-result-badge">{{ resultText }}</span>
+        <ResultBadge :result="record.result" data-testid="today-result-badge" />
       </div>
 
       <p class="criteria-line" data-testid="today-record-criteria">

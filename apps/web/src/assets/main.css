@@ -26,6 +26,25 @@
   --color-success: #166534;
   --color-success-soft: #dcfce7;
   --color-ring: #0d9488;
+  /* Semantic status colors. Keep the existing palette variables above as the source of truth. */
+  --color-status-active: var(--color-primary-strong);
+  --color-status-active-soft: var(--color-primary-soft);
+  --color-status-active-border: #9fdcd1;
+  --color-status-pending: var(--color-warning);
+  --color-status-pending-soft: var(--color-warning-soft);
+  --color-status-pending-border: #efd28a;
+  --color-status-success: var(--color-success);
+  --color-status-success-soft: var(--color-success-soft);
+  --color-status-success-border: #b7e4c7;
+  --color-status-danger: var(--color-destructive);
+  --color-status-danger-soft: var(--color-destructive-soft);
+  --color-status-danger-border: #f2b8b8;
+  --color-status-neutral: var(--color-muted-foreground);
+  --color-status-neutral-soft: var(--color-muted);
+  --color-status-neutral-border: var(--color-border);
+  --shadow-sm: 0 1px 2px rgba(15, 61, 58, 0.06);
+  --shadow-md: 0 4px 12px rgba(15, 61, 58, 0.08);
+  --shadow-lg: 0 12px 30px rgba(15, 61, 58, 0.12);
   --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', sans-serif;
   --space-xs: 0.25rem;
   --space-sm: 0.5rem;
@@ -153,18 +172,6 @@ h4 {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  animation: page-in 240ms ease both;
-}
-
-@keyframes page-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 .page-header {
@@ -525,6 +532,12 @@ h4 {
   border-color: #b8deeb;
 }
 
+.badge-active {
+  color: var(--color-status-active);
+  background: var(--color-status-active-soft);
+  border-color: var(--color-status-active-border);
+}
+
 .badge-pending {
   color: #6b4e06;
   background: var(--color-warning-soft);
@@ -560,6 +573,151 @@ h4 {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
+}
+
+/* Shared hierarchy visuals for the formal plan tree and the WorkPlan Review views. */
+.hierarchy-node {
+  position: relative;
+  min-width: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
+}
+
+.hierarchy-node--goal {
+  border-top: 4px solid var(--color-primary-strong);
+}
+
+.hierarchy-node--phase {
+  border-left: 4px solid var(--color-primary);
+}
+
+.hierarchy-node--task {
+  border-left: 4px solid var(--color-accent);
+  border-radius: var(--radius-md);
+}
+
+.hierarchy-node.selected {
+  border-color: var(--color-primary-strong);
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.28), var(--shadow-md);
+}
+
+.hierarchy-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hierarchy-kind--goal {
+  color: #ffffff;
+  background: var(--color-primary-strong);
+  border-color: var(--color-primary-strong);
+}
+
+.hierarchy-kind--phase {
+  color: var(--color-primary-dark);
+  background: var(--color-status-active-soft);
+  border-color: var(--color-status-active-border);
+}
+
+.hierarchy-kind--task {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  border-color: #f5c48b;
+}
+
+.hierarchy-kind--unphased {
+  color: var(--color-status-neutral);
+  background: var(--color-status-neutral-soft);
+  border-color: var(--color-status-neutral-border);
+}
+
+.finding-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid #f1c68b;
+  background: #fff8ec;
+  color: #8a4b08;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.finding-chip.compact {
+  padding: 0.16rem 0.4rem;
+}
+
+.finding-chip.severity-high {
+  border-color: #f0b5b5;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.finding-chip.severity-medium {
+  border-color: #f1d08f;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.finding-chip.severity-low {
+  border-color: #b9dff1;
+  background: #f0f9ff;
+  color: #075985;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: flex-start;
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--color-muted-foreground);
+}
+
+.back-link:hover {
+  color: var(--color-primary-strong);
+  text-decoration: none;
+}
+
+.editor-topline {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .field {

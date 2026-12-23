@@ -36,12 +36,21 @@ export function shortResultLabel(value: ExecutionResult | null): string {
 }
 
 export function statusTone(status: string): string {
-  if (['ACTIVE', 'IN_PROGRESS'].includes(status)) return 'info'
+  if (['ACTIVE', 'IN_PROGRESS'].includes(status)) return 'active'
   if (['PENDING', 'PENDING_ACCEPTANCE', 'TODO', 'NOT_STARTED'].includes(status)) return 'pending'
   if (['ACCEPTED', 'COMPLETED', 'CONFIRMED', 'PASS'].includes(status)) return 'success'
   if (['ON_HOLD', 'PAUSED'].includes(status)) return 'warning'
   if (['TERMINATED', 'CANCELLED', 'FAIL'].includes(status)) return 'danger'
   return 'neutral'
+}
+
+export type ResultTone = 'pending' | 'success' | 'warning' | 'neutral'
+
+export function resultTone(result: ExecutionResult | null): ResultTone {
+  if (result === null) return 'pending'
+  if (result === 0) return 'warning'
+  if (result === 'NOT_EXECUTED') return 'neutral'
+  return 'success'
 }
 
 export function formatDateTime(value: string | null | undefined): string {

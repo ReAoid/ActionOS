@@ -32,6 +32,7 @@ const plannedLabel = computed(() => {
   <li class="task-row" data-testid="task-node" :data-task-id="task.id">
     <div class="task-main">
       <div class="task-title-line">
+        <span class="hierarchy-kind hierarchy-kind--task">Task</span>
         <RouterLink :to="routes.taskDetail(task.id)" class="task-title-link">{{ task.title }}</RouterLink>
         <StatusBadge :status="task.status" :label="taskStatusLabel(task.status)" />
       </div>
