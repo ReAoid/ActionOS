@@ -155,10 +155,12 @@ function makeRecord(overrides: Partial<ExecutionRecordItem> = {}): ExecutionReco
     goalId: 'goal-1',
     goalTitle: '学习目标',
     goalStatus: 'ACTIVE',
+    goalAvailable: true,
     phaseId: 'phase-1',
     phaseName: '基础阶段',
     phaseStatus: 'ACTIVE',
     phaseSequence: 1,
+    phaseAvailable: true,
     ...overrides,
   }
 }

@@ -100,10 +100,15 @@ export class ExecutionService {
       goalId: row.goal.id,
       goalTitle: row.goal.title,
       goalStatus: row.goal.status,
+      goalAvailable: !row.goal.deletedAt,
       phaseId: row.phase?.id ?? null,
       phaseName: row.phase?.name ?? null,
       phaseStatus: row.phase?.status ?? null,
       phaseSequence: row.phase?.sequence ?? null,
+      phaseAvailable:
+        row.task.phaseId == null
+          ? null
+          : Boolean(row.phase && !row.phase.deletedAt && !row.goal.deletedAt),
     }
   }
 

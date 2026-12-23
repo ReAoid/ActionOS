@@ -227,7 +227,8 @@ test('目标详情层级：Goal → Phase → Task、空阶段、无阶段任务
   const structureTab = page.getByRole('tab', { name: /阶段与任务/ })
   await structureTab.click()
   await expect(structureTab).toContainText('2 阶段 · 2 任务')
-  await expect(page.getByRole('tab', { name: /行动与反馈/ })).toContainText('最近')
+  await expect(page.getByRole('tab', { name: /行动与反馈/ })).toContainText('—')
+  await expect(page.getByRole('tab', { name: /行动与反馈/ })).not.toContainText('最近')
 
   const phaseNodes = page.locator('[data-testid="phase-node"]')
   await expect(phaseNodes).toHaveCount(2)

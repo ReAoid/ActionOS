@@ -1,9 +1,22 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionRecordItem } from '../../shared/api/types'
+import { api, ApiError, type ApiResult } from '../../shared/api/client'
+import { useAppStore } from '../../stores/app'
 import ExecutionConfirmModal from './ExecutionConfirmModal.vue'
+
+vi.mock('../../shared/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../shared/api/client')>()
+  return { ...actual, api: { ...actual.api, post: vi.fn() } }
+})
+
+const postMock = vi.mocked(api.post)
+
+function ok<T>(data: T): ApiResult<T> {
+  return { data, meta: { requestId: 'test' }, status: 200, headers: new Headers() }
+}
 
 function makeRecord(overrides: Partial<ExecutionRecordItem> = {}): ExecutionRecordItem {
   return {
@@ -48,15 +61,21 @@ function makeRecord(overrides: Partial<ExecutionRecordItem> = {}): ExecutionReco
     goalId: 'goal-1',
     goalTitle: '学习目标',
     goalStatus: 'ACTIVE',
+    goalAvailable: true,
     phaseId: 'phase-1',
     phaseName: '基础阶段',
     phaseStatus: 'ACTIVE',
     phaseSequence: 1,
+    phaseAvailable: true,
     ...overrides,
   }
 }
 
 let mounted: ReturnType<typeof mount>[] = []
+
+beforeEach(() => {
+  postMock.mockReset()
+})
 
 async function mountModal(record: ExecutionRecordItem) {
   const pinia = createPinia()
@@ -64,7 +83,7 @@ async function mountModal(record: ExecutionRecordItem) {
   const wrapper = mount(ExecutionConfirmModal, {
     attachTo: document.body,
     props: { open: true, record },
-    global: { plugins: [pinia] },
+    global: { plugins: [pinia], stubs: { teleport: true } },
   })
   mounted.push(wrapper)
   await nextTick()
@@ -110,5 +129,63 @@ describe('ExecutionConfirmModal 真实 DTO 与历史快照', () => {
     expect(text).toContain('快照 30 标准')
     expect(text).toContain('快照 60 标准')
     expect(text).toContain('快照 100 标准')
+  })
+
+  it('提交 0% 时保存实际日期与必填 blocker，并发出完整记录和 close', async () => {
+    const original = makeRecord()
+    const confirmed = makeRecord({ status: 'CONFIRMED', result: 0, actualDate: '2026-12-21', blocker: '外部依赖不可用' })
+    postMock.mockResolvedValue(ok(confirmed))
+    const wrapper = await mountModal(original)
+    await wrapper.get('input[value="0"]').setValue(true)
+    await wrapper.get('#confirm-actual-date').setValue('2026-12-21')
+    await wrapper.get('#confirm-blocker').setValue('外部依赖不可用')
+    await wrapper.get('button.btn-primary').trigger('click')
+    await nextTick()
+    await nextTick()
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(postMock).toHaveBeenCalledWith('/execution-records/record-1/confirm', {
+      result: 0,
+      actualDate: '2026-12-21',
+      actualContent: null,
+      blocker: '外部依赖不可用',
+      note: null,
+    })
+    expect(wrapper.emitted('confirmed')).toEqual([[confirmed]])
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('确认成功但反馈失败时不否定执行事实，仍发出 confirmed 并明确提示', async () => {
+    const confirmed = makeRecord({ status: 'CONFIRMED', result: 60, actualDate: '2026-12-21' })
+    postMock.mockImplementation((path: string) => {
+      if (path === '/execution-records/record-1/confirm') return Promise.resolve(ok(confirmed))
+      return Promise.reject(new Error('反馈保存失败'))
+    })
+    const wrapper = await mountModal(makeRecord())
+    await wrapper.get('input[value="60"]').setValue(true)
+    await wrapper.get('#confirm-actual-date').setValue('2026-12-21')
+    await wrapper.get('#confirm-feedback-actual').setValue('独立反馈事实')
+    await wrapper.get('button.btn-primary').trigger('click')
+    await nextTick()
+    await nextTick()
+    await nextTick()
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(postMock.mock.calls[1]![0]).toBe('/feedback')
+    expect(wrapper.emitted('confirmed')).toEqual([[confirmed]])
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    const app = useAppStore()
+    expect(app.toasts.some((toast) => toast.message.includes('执行结果已确认') && toast.message.includes('反馈保存失败'))).toBe(true)
+  })
+
+  it('重复确认冲突发出 conflict，不发出 confirmed 或自动 close', async () => {
+    postMock.mockRejectedValue(new ApiError('RECORD_ALREADY_CONFIRMED', '记录已确认', 409))
+    const wrapper = await mountModal(makeRecord())
+    await wrapper.get('input[value="NOT_EXECUTED"]').setValue(true)
+    await wrapper.get('button.btn-primary').trigger('click')
+    await nextTick()
+    await nextTick()
+    expect(wrapper.emitted('conflict')).toHaveLength(1)
+    expect(wrapper.emitted('confirmed')).toBeUndefined()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(document.body.textContent).toContain('记录已确认')
   })
 })

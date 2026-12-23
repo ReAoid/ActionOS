@@ -1,17 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowRight,
   Check,
   FilterX,
-  History,
   Layers,
   LoaderCircle,
   Plus,
-  RotateCcw,
   Search,
-  Trash2,
 } from 'lucide-vue-next'
 import { RECORD_STATUSES } from '@actionos/shared'
 import { api, errorMessage } from '../../shared/api/client'
@@ -26,12 +22,19 @@ import { useAppStore } from '../../stores/app'
 import {
   formatDate,
   formatShortDate,
-  priorityLabel,
   recordStatusLabel,
-  taskStatusLabel,
 } from '../../shared/utils/format'
+import RecordListItem from './components/RecordListItem.vue'
 import ExecutionConfirmModal from './ExecutionConfirmModal.vue'
 import ManualRecordModal from './ManualRecordModal.vue'
+import {
+  canonicalRecordPage,
+  createRecordQueryParams,
+  hasRecordFilters,
+  resolveRouteFilters,
+  type RecordFilters,
+  type RouteFilterValues,
+} from './recordsModel'
 
 interface BatchEntry {
   result: '' | '30' | '60' | '100' | '0' | 'NOT_EXECUTED'
@@ -42,6 +45,7 @@ interface BatchEntry {
 }
 
 const route = useRoute()
+const router = useRouter()
 const app = useAppStore()
 const items = ref<ExecutionRecordItem[]>([])
 const goals = ref<GoalListItem[]>([])
@@ -52,10 +56,11 @@ const restoringId = ref('')
 const deletingRecord = ref<ExecutionRecordItem | null>(null)
 const deleteBusy = ref(false)
 const pagination = reactive({ page: 1, pageSize: 20, total: 0, totalPages: 1 })
-const filters = reactive({
+const filters = reactive<RecordFilters>({
   keyword: '',
   taskId: '',
   goalId: '',
+  phaseId: '',
   status: '',
   result: '',
   recordDate: '',
@@ -68,7 +73,14 @@ const filters = reactive({
 })
 const showMoreFilters = ref(false)
 const confirmOpen = ref(false)
-const activeRecord = ref<ExecutionRecordItem | null>(null)
+interface RecordsConfirmSession {
+  key: number
+  record: ExecutionRecordItem
+}
+const confirmSessions = ref<RecordsConfirmSession[]>([])
+const activeConfirmKey = ref(0)
+let confirmSessionSeed = 0
+let disposed = false
 const manualOpen = ref(false)
 
 const selectedIds = ref<string[]>([])
@@ -80,66 +92,80 @@ const batchSaving = ref(false)
 const batchStale = ref(false)
 const batchFromRoute = ref(false)
 const batchFieldErrors = reactive<Record<string, string>>({})
+let requestSequence = 0
+let requestController: AbortController | null = null
+let loadTimer: ReturnType<typeof setTimeout> | null = null
+let routeFilterValues: RouteFilterValues = {}
+let optionsController: AbortController | null = null
 
 const selectedRecords = computed(() => selectedIds.value.map((id) => items.value.find((item) => item.id === id)).filter(Boolean) as ExecutionRecordItem[])
 const batchTaskTitle = computed(() => {
   const id = batchTaskId.value
   return tasks.value.find((task) => task.id === id)?.title ?? selectedRecords.value[0]?.taskTitle ?? ''
 })
-const hasFilters = computed(() =>
-  Boolean(
-    filters.keyword || filters.taskId || filters.goalId || filters.status || filters.result || filters.recordDate ||
-    filters.plannedDate || filters.actualDate || filters.startDate || filters.endDate || filters.source || filters.includeDeleted,
-  ),
-)
+const hasFilters = computed(() => hasRecordFilters(filters))
 const eligibleCount = computed(() => items.value.filter((item) => item.status === 'PENDING' && !item.deletedAt).length)
+const phaseFilterLabel = computed(() => items.value.find((item) => item.phaseId === filters.phaseId)?.phaseName ?? filters.phaseId)
 
 function queryParams(): URLSearchParams {
-  const params = new URLSearchParams({ page: String(pagination.page), pageSize: String(pagination.pageSize) })
-  if (filters.keyword.trim()) params.set('keyword', filters.keyword.trim())
-  if (filters.taskId) params.set('taskId', filters.taskId)
-  if (filters.goalId) params.set('goalId', filters.goalId)
-  if (filters.status) params.set('status', filters.status)
-  if (filters.result) params.set('result', filters.result)
-  if (filters.recordDate) params.set('recordDate', filters.recordDate)
-  if (filters.plannedDate) params.set('plannedDate', filters.plannedDate)
-  if (filters.actualDate) params.set('actualDate', filters.actualDate)
-  if (filters.startDate) params.set('startDate', filters.startDate)
-  if (filters.endDate) params.set('endDate', filters.endDate)
-  if (filters.source) params.set('source', filters.source)
-  if (filters.includeDeleted) params.set('includeDeleted', 'true')
-  return params
+  return createRecordQueryParams(filters, pagination.page, pagination.pageSize)
 }
 
 async function load() {
+  if (loadTimer) {
+    clearTimeout(loadTimer)
+    loadTimer = null
+  }
+  const sequence = ++requestSequence
+  requestController?.abort()
+  const controller = new AbortController()
+  requestController = controller
+  const requestedPage = pagination.page
+  const path = `/execution-records?${queryParams().toString()}`
   loading.value = true
   error.value = ''
+  items.value = []
   try {
-    const result = await api.get<ExecutionRecordItem[]>(`/execution-records?${queryParams().toString()}`)
+    const result = await api.get<ExecutionRecordItem[]>(path, { signal: controller.signal })
+    if (sequence !== requestSequence || controller.signal.aborted) return
+    const meta = result.meta.pagination
+    if (!meta || !Number.isInteger(meta.total) || !Number.isInteger(meta.totalPages)) {
+      throw new Error('行动记录响应缺少有效的分页信息，请重试。')
+    }
+    Object.assign(pagination, meta)
+    const canonicalPage = canonicalRecordPage(requestedPage, meta.total, meta.totalPages)
+    if (canonicalPage !== requestedPage) {
+      pagination.page = canonicalPage
+      void load()
+      return
+    }
     items.value = result.data
-    if (result.meta.pagination) Object.assign(pagination, result.meta.pagination)
     // Keep only still-eligible local batch selections after data refresh.
     const preserved = selectedIds.value.filter((id) => items.value.some((item) => item.id === id && item.status === 'PENDING' && !item.deletedAt))
     if (preserved.length !== selectedIds.value.length) {
       selectedIds.value = preserved
       if (preserved.length === 0) {
-        batchTaskId.value = null
+        batchTaskId.value = batchFromRoute.value ? filters.taskId || null : null
         batchStale.value = false
       }
     }
   } catch (e) {
-    error.value = errorMessage(e)
+    if (sequence === requestSequence && !controller.signal.aborted) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (sequence === requestSequence && !controller.signal.aborted) loading.value = false
   }
 }
 
 async function loadOptions() {
+  optionsController?.abort()
+  const controller = new AbortController()
+  optionsController = controller
   try {
     const [goalsResult, tasksResult] = await Promise.all([
-      api.get<GoalListItem[]>('/goals?pageSize=200&includeDeleted=true'),
-      api.get<TaskListItem[]>('/tasks?pageSize=200&includeRemoved=true&includeDeleted=true'),
+      api.get<GoalListItem[]>('/goals?pageSize=200&includeDeleted=true', { signal: controller.signal }),
+      api.get<TaskListItem[]>('/tasks?pageSize=200&includeRemoved=true&includeDeleted=true', { signal: controller.signal }),
     ])
+    if (controller.signal.aborted) return
     goals.value = goalsResult.data
     tasks.value = tasksResult.data
   } catch {
@@ -147,40 +173,51 @@ async function loadOptions() {
   }
 }
 
+function resetSelection() {
+  selectedIds.value = []
+  batchTaskId.value = batchFromRoute.value ? filters.taskId || null : null
+  batchStale.value = false
+}
+
+function scheduleLoad(resetPage = false, clearSelection = true) {
+  if (resetPage) pagination.page = 1
+  if (clearSelection) resetSelection()
+  if (loadTimer) clearTimeout(loadTimer)
+  loadTimer = setTimeout(() => {
+    loadTimer = null
+    void load()
+  }, 0)
+}
+
 function search() {
-  pagination.page = 1
-  void load()
+  scheduleLoad(true)
 }
 
 function clearFilters() {
-  filters.keyword = ''
-  filters.taskId = ''
-  filters.goalId = ''
-  filters.status = ''
-  filters.result = ''
-  filters.recordDate = ''
-  filters.plannedDate = ''
-  filters.actualDate = ''
-  filters.startDate = ''
-  filters.endDate = ''
-  filters.source = ''
-  filters.includeDeleted = false
+  Object.assign(filters, {
+    keyword: '', taskId: '', goalId: '', phaseId: '', status: '', result: '', recordDate: '',
+    plannedDate: '', actualDate: '', startDate: '', endDate: '', source: '', includeDeleted: false,
+  } satisfies RecordFilters)
+  routeFilterValues = {}
   batchFromRoute.value = false
   batchTaskId.value = null
   selectedIds.value = []
+  batchOpen.value = false
   pagination.page = 1
-  void load()
+  const query = { ...route.query }
+  for (const key of ['taskId', 'goalId', 'phaseId', 'status', 'result', 'recordDate', 'batch']) delete query[key]
+  void router.replace({ query })
+  scheduleLoad()
 }
 
 function goPage(page: number) {
   if (page < 1 || page > pagination.totalPages) return
   pagination.page = page
-  void load()
+  scheduleLoad()
 }
 
-function answerLabel(value: string): string {
-  if (value === 'NOT_EXECUTED') return '未执行'
-  return `${value}%`
+function onGoalFilterChange() {
+  filters.phaseId = ''
 }
 
 function ensureBatchEntry(record: ExecutionRecordItem) {
@@ -294,8 +331,16 @@ async function submitBatch() {
 }
 
 function openConfirm(record: ExecutionRecordItem) {
-  activeRecord.value = record
+  confirmSessionSeed += 1
+  const key = confirmSessionSeed
+  confirmSessions.value.push({ key, record })
+  activeConfirmKey.value = key
   confirmOpen.value = true
+}
+
+function closeConfirm(key: number) {
+  if (disposed || activeConfirmKey.value !== key) return
+  confirmOpen.value = false
 }
 
 function askDelete(record: ExecutionRecordItem) {
@@ -331,18 +376,19 @@ async function restoreRecord(record: ExecutionRecordItem) {
 }
 
 function applyRouteQuery() {
-  const queryTaskId = typeof route.query.taskId === 'string' ? route.query.taskId : ''
-  if (queryTaskId) filters.taskId = queryTaskId
-  const batch = route.query.batch === '1'
-  batchFromRoute.value = batch && Boolean(queryTaskId)
-  if (batchFromRoute.value) {
-    batchTaskId.value = queryTaskId
-    filters.status = 'PENDING'
-  }
+  const resolved = resolveRouteFilters(route.query, filters, routeFilterValues)
+  Object.assign(filters, resolved.filters)
+  routeFilterValues = resolved.routeValues
+  batchFromRoute.value = resolved.batchTaskId !== null
+  batchTaskId.value = resolved.batchTaskId
+  selectedIds.value = []
+  batchOpen.value = false
+  batchStale.value = false
+  confirmOpen.value = false
 }
 
 watch(
-  () => [filters.goalId, filters.status, filters.source, filters.includeDeleted],
+  () => [filters.taskId, filters.goalId, filters.phaseId, filters.status, filters.source, filters.includeDeleted],
   () => search(),
 )
 watch(
@@ -354,8 +400,43 @@ watch(
 )
 onMounted(() => {
   applyRouteQuery()
-  void Promise.all([load(), loadOptions()])
+  scheduleLoad()
+  void loadOptions()
 })
+onUnmounted(() => {
+  disposed = true
+  requestSequence += 1
+  requestController?.abort()
+  optionsController?.abort()
+  if (loadTimer) clearTimeout(loadTimer)
+  confirmSessions.value = []
+  activeConfirmKey.value = 0
+  confirmOpen.value = false
+})
+
+function onConfirmed(key: number, record: ExecutionRecordItem) {
+  const session = confirmSessions.value.find((item) => item.key === key)
+  if (disposed || !session || session.record.id !== record.id) return
+  confirmSessions.value = confirmSessions.value.filter((item) => item.key !== key)
+  if (activeConfirmKey.value === key) {
+    confirmOpen.value = false
+    activeConfirmKey.value = 0
+  }
+  const index = items.value.findIndex((item) => item.id === record.id)
+  if (index >= 0) items.value[index] = record
+  void load()
+}
+
+function onConfirmConflict(key: number) {
+  const session = confirmSessions.value.find((item) => item.key === key)
+  if (disposed || !session) return
+  confirmSessions.value = confirmSessions.value.filter((item) => item.key !== key)
+  if (activeConfirmKey.value === key) {
+    confirmOpen.value = false
+    activeConfirmKey.value = 0
+  }
+  void load()
+}
 </script>
 
 <template>
@@ -378,6 +459,11 @@ onMounted(() => {
       </div>
     </div>
 
+    <div v-else-if="filters.phaseId" class="notice-bar" role="status">
+      <span><strong>任务当前阶段筛选：</strong>{{ phaseFilterLabel }}。这里筛选的是 Task 当前所属阶段，不是记录创建时的快照阶段。</span>
+      <button type="button" class="btn btn-sm btn-ghost" @click="clearFilters">清除筛选</button>
+    </div>
+
     <form class="filter-bar" role="search" aria-label="筛选行动记录" @submit.prevent="search">
       <div class="field" style="flex: 1.5 1 14rem">
         <label class="label" for="record-keyword">关键词</label>
@@ -388,21 +474,21 @@ onMounted(() => {
       </div>
       <div class="field">
         <label class="label" for="record-task-filter">任务</label>
-        <select id="record-task-filter" v-model="filters.taskId" class="select">
+        <select id="record-task-filter" v-model="filters.taskId" class="select" :disabled="batchFromRoute">
           <option value="">全部任务</option>
           <option v-for="task in tasks" :key="task.id" :value="task.id">{{ task.title }}{{ task.removedFromPlanAt ? '（已移出）' : '' }}</option>
         </select>
       </div>
       <div class="field">
         <label class="label" for="record-goal-filter">目标</label>
-        <select id="record-goal-filter" v-model="filters.goalId" class="select">
+        <select id="record-goal-filter" v-model="filters.goalId" class="select" @change="onGoalFilterChange">
           <option value="">全部目标</option>
           <option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option>
         </select>
       </div>
       <div class="field">
         <label class="label" for="record-status-filter">记录状态</label>
-        <select id="record-status-filter" v-model="filters.status" class="select">
+        <select id="record-status-filter" v-model="filters.status" class="select" :disabled="batchFromRoute">
           <option value="">全部状态</option>
           <option v-for="status in RECORD_STATUSES" :key="status" :value="status">{{ recordStatusLabel(status) }}</option>
         </select>
@@ -459,45 +545,20 @@ onMounted(() => {
     </section>
     <template v-else>
       <section class="records-list" aria-label="行动记录列表">
-        <article v-for="record in items" :key="record.id" class="record-card card" :class="{ deleted: record.deletedAt, selected: selectedIds.includes(record.id) }">
-          <div class="record-select">
-            <label v-if="record.status === 'PENDING' && !record.deletedAt" class="select-checkbox" :title="isSelectable(record) ? '选择这条 PENDING 记录进行批量确认' : '批量确认只能选择同一个 Task 的记录'">
-              <input type="checkbox" :checked="selectedIds.includes(record.id)" :disabled="!isSelectable(record)" :aria-label="`选择 ${record.taskTitle} 在 ${record.recordDate} 的待确认记录`" @change="toggleSelect(record)" />
-            </label>
-            <span v-else class="select-placeholder" aria-hidden="true"><History :size="17" /></span>
-          </div>
-          <div class="grow record-main">
-            <div class="record-head">
-              <div class="grow">
-                <RouterLink :to="`/tasks/${record.taskId}`" class="record-task-title">{{ record.taskTitle }}</RouterLink>
-                <div class="meta-line">
-                  <RouterLink :to="`/goals/${record.goalId}`">{{ record.goalTitle }}</RouterLink>
-                  <span v-if="record.phaseName">{{ record.phaseName }}</span>
-                  <span>{{ priorityLabel(record.taskPriority) }}优先级</span>
-                  <span>任务：{{ taskStatusLabel(record.taskStatus) }}</span>
-                </div>
-              </div>
-              <div class="badge-row record-badges">
-                <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
-                <span class="badge" :class="record.result === null ? 'badge-neutral' : record.result === 0 ? 'badge-warning' : record.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'">{{ record.result === null ? '尚未确认' : answerLabel(String(record.result)) }}</span>
-                <span v-if="record.source === 'MANUAL'" class="badge badge-info">手动补录</span>
-                <span v-if="record.deletedAt" class="badge badge-danger">已软删除</span>
-              </div>
-            </div>
-            <div class="record-date-grid">
-              <div><span>记录日期</span><strong>{{ formatShortDate(record.recordDate) }}</strong></div>
-              <div><span>原计划日期</span><strong>{{ record.plannedDate ? formatShortDate(record.plannedDate) : '不适用' }}</strong></div>
-              <div><span>实际执行日期</span><strong>{{ record.actualDate ? formatShortDate(record.actualDate) : '—' }}</strong></div>
-              <div><span>反应内容</span><p>{{ record.result === null ? '等待你确认执行结果' : record.result === 0 ? record.blocker ?? '尝试了但没有有效成果' : record.actualContent ?? '未填写实际成果描述' }}</p></div>
-            </div>
-            <div class="record-actions">
-              <button v-if="record.status === 'PENDING' && !record.deletedAt" type="button" class="btn btn-primary btn-sm" @click="openConfirm(record)"><Check :size="15" aria-hidden="true" />填写执行结果</button>
-              <RouterLink :to="`/records/${record.id}`" class="btn btn-secondary btn-sm">查看记录与反馈<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
-              <button v-if="record.deletedAt" type="button" class="btn btn-secondary btn-sm" :disabled="restoringId === record.id" @click="restoreRecord(record)"><LoaderCircle v-if="restoringId === record.id" :size="15" class="spin" aria-hidden="true" /><RotateCcw v-else :size="15" aria-hidden="true" />恢复记录</button>
-              <button v-else type="button" class="btn btn-ghost btn-sm danger-text" @click="askDelete(record)"><Trash2 :size="15" aria-hidden="true" />软删除记录</button>
-            </div>
-          </div>
-        </article>
+        <RecordListItem
+          v-for="record in items"
+          :key="record.id"
+          :record="record"
+          show-select
+          :selected="selectedIds.includes(record.id)"
+          :selectable="isSelectable(record)"
+          show-actions
+          :restoring-id="restoringId"
+          @toggle-select="toggleSelect"
+          @confirm="openConfirm"
+          @delete="askDelete"
+          @restore="restoreRecord"
+        />
       </section>
       <div class="pagination" aria-label="行动记录分页">
         <button type="button" class="btn btn-secondary btn-sm" :disabled="pagination.page <= 1" @click="goPage(pagination.page - 1)">上一页</button>
@@ -572,7 +633,15 @@ onMounted(() => {
       </template>
     </BaseModal>
 
-    <ExecutionConfirmModal :open="confirmOpen" :record="activeRecord" @close="confirmOpen = false" @confirmed="load" @conflict="load" />
+    <ExecutionConfirmModal
+      v-for="session in confirmSessions"
+      :key="session.key"
+      :open="confirmOpen && session.key === activeConfirmKey"
+      :record="session.record"
+      @close="closeConfirm(session.key)"
+      @confirmed="onConfirmed(session.key, $event)"
+      @conflict="onConfirmConflict(session.key)"
+    />
     <ManualRecordModal :open="manualOpen" @close="manualOpen = false" @created="load" />
     <ConfirmDialog
       :open="Boolean(deletingRecord)"
@@ -638,126 +707,6 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-}
-
-.record-card {
-  display: flex;
-  align-items: stretch;
-  gap: 0.75rem;
-  padding: 1rem;
-  transition: border-color var(--transition), background var(--transition);
-}
-
-.record-card.selected {
-  border-color: var(--color-primary);
-  background: #f7fdfb;
-}
-
-.record-card.deleted {
-  background: var(--color-surface-soft);
-  border-style: dashed;
-}
-
-.record-select {
-  display: flex;
-  align-items: flex-start;
-  padding-top: 0.1rem;
-  flex: 0 0 auto;
-}
-
-.select-checkbox {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  cursor: pointer;
-  border-radius: 9px;
-}
-
-.select-checkbox:hover {
-  background: var(--color-primary-soft);
-}
-
-.select-checkbox input {
-  width: 19px;
-  height: 19px;
-  accent-color: var(--color-primary-strong);
-}
-
-.select-checkbox:has(input:disabled) {
-  opacity: 0.38;
-  cursor: not-allowed;
-}
-
-.select-placeholder {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  color: var(--color-muted-foreground);
-}
-
-.record-main {
-  min-width: 0;
-}
-
-.record-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-
-.record-task-title {
-  font-size: 1.03rem;
-  font-weight: 700;
-  color: var(--color-primary-dark);
-}
-
-.record-badges {
-  justify-content: flex-end;
-}
-
-.record-date-grid {
-  display: grid;
-  grid-template-columns: 7.5rem 7.5rem 7.5rem minmax(0, 1fr);
-  gap: 0.7rem;
-  margin-top: 0.75rem;
-  padding: 0.7rem;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-}
-
-.record-date-grid span {
-  display: block;
-  font-size: 0.68rem;
-  color: var(--color-muted-foreground);
-  font-weight: 600;
-  margin-bottom: 0.15rem;
-}
-
-.record-date-grid strong {
-  display: block;
-  font-size: 0.86rem;
-  color: var(--color-primary-dark);
-}
-
-.record-date-grid p {
-  margin: 0;
-  font-size: 0.82rem;
-  line-height: 1.5;
-  color: var(--color-foreground);
-  overflow-wrap: anywhere;
-}
-
-.record-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-top: 0.75rem;
 }
 
 .batch-content {
@@ -833,14 +782,6 @@ onMounted(() => {
 }
 
 @media (max-width: 860px) {
-  .record-date-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .record-date-grid > div:last-child {
-    grid-column: 1 / -1;
-  }
-
   .batch-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -849,14 +790,6 @@ onMounted(() => {
 @media (max-width: 600px) {
   .more-filters {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .record-date-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .record-badges {
-    justify-content: flex-start;
   }
 
   .batch-grid {

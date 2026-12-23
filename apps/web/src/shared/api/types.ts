@@ -185,10 +185,12 @@ export interface ExecutionRecordItem extends ExecutionRecord {
   goalId: string
   goalTitle: string
   goalStatus: GoalStatus
+  goalAvailable: boolean
   phaseId: string | null
   phaseName: string | null
   phaseStatus: PhaseStatus | null
   phaseSequence: number | null
+  phaseAvailable: boolean | null
 }
 
 export interface ExecutionRecordDetail extends ExecutionRecordItem {
@@ -271,7 +273,7 @@ export interface GoalOverview {
     latestAcceptance: PhaseAcceptance | null
   }>
   tasks: Array<Task & { phaseName: string | null; dependencyCount: number }>
-  recentRecords: Array<ExecutionRecordItem & { taskTitle: string; phaseName: string | null }>
+  recentRecords: Array<ExecutionRecord & { taskTitle: string; phaseName: string | null }>
   recentFeedbacks: Feedback[]
   goalAcceptances: GoalAcceptance[]
   prerequisites: { met: boolean; reasons: string[] }

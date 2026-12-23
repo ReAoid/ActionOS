@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   ArrowRight,
@@ -20,7 +20,7 @@ import {
 } from 'lucide-vue-next'
 import { PRIORITIES } from '@actionos/shared'
 import { api, errorMessage } from '../../shared/api/client'
-import type { GoalOverview, Phase } from '../../shared/api/types'
+import type { ExecutionRecordItem, GoalOverview, Phase } from '../../shared/api/types'
 import ConfirmDialog from '../../shared/components/ConfirmDialog.vue'
 import EmptyState from '../../shared/components/EmptyState.vue'
 import ErrorBlock from '../../shared/components/ErrorBlock.vue'
@@ -35,16 +35,14 @@ import {
   formatDate,
   formatDateTime,
   formatEvidence,
-  formatShortDate,
   goalStatusLabel,
   phaseStatusLabel,
   priorityLabel,
-  recordStatusLabel,
-  shortResultLabel,
   taskStatusLabel,
-  truncate,
 } from '../../shared/utils/format'
 import AcceptanceModal from '../phases/AcceptanceModal.vue'
+import RecordListItem from '../records/components/RecordListItem.vue'
+import ExecutionConfirmModal from '../records/ExecutionConfirmModal.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -53,7 +51,13 @@ const goalId = computed(() => String(route.params.goalId))
 const overview = ref<GoalOverview | null>(null)
 const loading = ref(true)
 const error = ref('')
-const activeTab = ref<'overview' | 'structure' | 'records' | 'acceptance'>('overview')
+type GoalTab = 'overview' | 'structure' | 'records' | 'acceptance'
+const goalTabs: GoalTab[] = ['overview', 'structure', 'records', 'acceptance']
+function queryTab(): GoalTab {
+  const value = route.query.tab
+  return typeof value === 'string' && goalTabs.includes(value as GoalTab) ? value as GoalTab : 'overview'
+}
+const activeTab = ref<GoalTab>(queryTab())
 const actionLoading = ref('')
 const priorityDraft = ref('MEDIUM')
 const confirm = ref<null | { kind: 'terminate' | 'delete'; title: string; message: string; label: string }>(null)
@@ -66,6 +70,23 @@ const acceptanceTarget = ref<{ type: 'phase' | 'goal'; id: string; name: string;
   criteria: [],
   requiredEvidence: [],
 })
+const goalRecords = ref<ExecutionRecordItem[]>([])
+const goalRecordsLoading = ref(false)
+const goalRecordsError = ref('')
+const goalRecordsLoaded = ref(false)
+const goalRecordsPagination = reactive({ page: 1, pageSize: 10, total: 0, totalPages: 1 })
+interface GoalRecordConfirmSession {
+  key: number
+  goalId: string
+  record: ExecutionRecordItem
+}
+const confirmSessions = ref<GoalRecordConfirmSession[]>([])
+const activeConfirmKey = ref(0)
+let confirmSessionSeed = 0
+const confirmOpen = ref(false)
+let goalRecordsRequestSequence = 0
+let goalRecordsController: AbortController | null = null
+let overviewController: AbortController | null = null
 
 const goal = computed(() => overview.value?.goal ?? null)
 const phases = computed(() => overview.value?.phases ?? [])
@@ -86,6 +107,144 @@ const breadcrumbItems = computed(() => {
 })
 let latestRequestId = 0
 
+function syncTabQuery(tab: GoalTab) {
+  void router.replace({ query: { ...route.query, tab } })
+}
+
+function setActiveTab(tab: GoalTab, syncQuery = true) {
+  activeTab.value = tab
+  if (syncQuery) syncTabQuery(tab)
+  if (tab === 'records' && (goalRecordsLoaded.value === false || Boolean(goalRecordsError.value)) && !goalRecordsLoading.value) {
+    void loadGoalRecords()
+  }
+}
+
+function resetGoalRecords() {
+  goalRecordsRequestSequence += 1
+  goalRecordsController?.abort()
+  goalRecordsController = null
+  goalRecords.value = []
+  goalRecordsLoading.value = false
+  goalRecordsError.value = ''
+  goalRecordsLoaded.value = false
+  Object.assign(goalRecordsPagination, { page: 1, pageSize: 10, total: 0, totalPages: 1 })
+  confirmSessions.value = []
+  activeConfirmKey.value = 0
+  confirmOpen.value = false
+}
+
+async function loadGoalRecords() {
+  const expectedGoalId = goalId.value
+  const requestedPage = goalRecordsPagination.page
+  const sequence = ++goalRecordsRequestSequence
+  goalRecordsController?.abort()
+  const controller = new AbortController()
+  goalRecordsController = controller
+  goalRecordsLoading.value = true
+  goalRecordsError.value = ''
+  const params = new URLSearchParams({
+    goalId: expectedGoalId,
+    page: String(requestedPage),
+    pageSize: String(goalRecordsPagination.pageSize),
+  })
+  try {
+    const result = await api.get<ExecutionRecordItem[]>(`/execution-records?${params}`, { signal: controller.signal })
+    if (sequence !== goalRecordsRequestSequence || expectedGoalId !== goalId.value || controller.signal.aborted) return
+    const meta = result.meta.pagination
+    if (!meta || !Number.isInteger(meta.total) || !Number.isInteger(meta.totalPages)) {
+      throw new Error('目标行动记录响应缺少有效的分页信息，请重试。')
+    }
+    Object.assign(goalRecordsPagination, meta)
+    const canonicalPage = meta.total <= 0 ? 1 : Math.min(requestedPage, Math.max(1, meta.totalPages))
+    if (canonicalPage !== requestedPage) {
+      goalRecordsPagination.page = canonicalPage
+      goalRecordsLoading.value = false
+      void loadGoalRecords()
+      return
+    }
+    goalRecords.value = result.data
+    goalRecordsLoaded.value = true
+  } catch (e) {
+    if (sequence === goalRecordsRequestSequence && expectedGoalId === goalId.value && !controller.signal.aborted) {
+      goalRecordsError.value = errorMessage(e)
+    }
+  } finally {
+    if (sequence === goalRecordsRequestSequence && !controller.signal.aborted) goalRecordsLoading.value = false
+  }
+}
+
+function goGoalRecordsPage(page: number) {
+  if (page < 1 || page > goalRecordsPagination.totalPages || page === goalRecordsPagination.page) return
+  goalRecordsPagination.page = page
+  void loadGoalRecords()
+}
+
+function openGoalRecordConfirm(record: ExecutionRecordItem) {
+  confirmSessionSeed += 1
+  const key = confirmSessionSeed
+  // Keep closed sessions until their request settles: BaseModal permits closing
+  // while confirmation is in flight, and a later success must still refresh.
+  confirmSessions.value.push({ key, goalId: goalId.value, record })
+  activeConfirmKey.value = key
+  confirmOpen.value = true
+}
+
+function closeGoalRecordConfirm(key: number) {
+  if (activeConfirmKey.value !== key) return
+  // Closing is only a UI action. Preserve the session identity for a late
+  // confirmed/conflict event, and never let an old close close a newer modal.
+  confirmOpen.value = false
+}
+
+async function refreshOverviewAfterRecord(expectedGoalId: string) {
+  const requestId = ++latestRequestId
+  overviewController?.abort()
+  const controller = new AbortController()
+  overviewController = controller
+  try {
+    const result = await api.get<GoalOverview>(`/goals/${encodeURIComponent(expectedGoalId)}/overview`, { signal: controller.signal })
+    if (requestId !== latestRequestId || expectedGoalId !== goalId.value || controller.signal.aborted) return
+    overview.value = result.data
+    priorityDraft.value = result.data.goal.priority
+  } catch (e) {
+    if (requestId === latestRequestId && expectedGoalId === goalId.value && !controller.signal.aborted) {
+      app.notify(`执行结果已保存，但目标概览刷新失败：${errorMessage(e)}`, 'error', true)
+    }
+  }
+}
+
+function refreshAfterRecordMutation(expectedGoalId: string) {
+  if (expectedGoalId !== goalId.value) return
+  void refreshOverviewAfterRecord(expectedGoalId)
+  void loadGoalRecords()
+}
+
+function onGoalRecordConfirmed(key: number, record: ExecutionRecordItem) {
+  const session = confirmSessions.value.find((item) => item.key === key)
+  if (!session || session.goalId !== goalId.value || session.record.id !== record.id) return
+  const expectedGoalId = session.goalId
+  confirmSessions.value = confirmSessions.value.filter((item) => item.key !== key)
+  if (activeConfirmKey.value === key) {
+    confirmOpen.value = false
+    activeConfirmKey.value = 0
+  }
+  const index = goalRecords.value.findIndex((item) => item.id === record.id)
+  if (index >= 0) goalRecords.value[index] = record
+  refreshAfterRecordMutation(expectedGoalId)
+}
+
+function onGoalRecordConflict(key: number) {
+  const session = confirmSessions.value.find((item) => item.key === key)
+  if (!session || session.goalId !== goalId.value) return
+  const expectedGoalId = session.goalId
+  confirmSessions.value = confirmSessions.value.filter((item) => item.key !== key)
+  if (activeConfirmKey.value === key) {
+    confirmOpen.value = false
+    activeConfirmKey.value = 0
+  }
+  refreshAfterRecordMutation(expectedGoalId)
+}
+
 const nextAction = computed<{
   eyebrow: string
   title: string
@@ -102,7 +261,7 @@ const nextAction = computed<{
     return { eyebrow: '已结束', title: '这个目标已经终止。', description: '已终止的目标不能恢复。已有计划版本、执行事实、反馈和验收记录继续保留。', label: '查看版本历史', to: routes.goalVersions(goalId.value) }
   }
   if (currentGoal.status === 'COMPLETED') {
-    return { eyebrow: '目标已完成', title: '目标已经通过独立验收。', description: '如果还需要继续推进，请到 Working Plan 做正式变更并提交新版本；完成后会进入重新打开流程，历史验收仍保留。', label: '查看目标验收历史', run: () => (activeTab.value = 'acceptance') }
+    return { eyebrow: '目标已完成', title: '目标已经通过独立验收。', description: '如果还需要继续推进，请到 Working Plan 做正式变更并提交新版本；完成后会进入重新打开流程，历史验收仍保留。', label: '查看目标验收历史', run: () => setActiveTab('acceptance') }
   }
   if (currentGoal.status === 'ON_HOLD') {
     return { eyebrow: '目标已暂停', title: '目标目前处于暂停状态。', description: '暂停只是上层执行门禁，不会改写阶段和任务自身的状态。', label: '恢复目标', run: () => void goalAction('RESUME'), tone: 'primary' }
@@ -119,7 +278,7 @@ const nextAction = computed<{
     }
     const phase = currentPhase.value
     if (phase.status === 'NOT_STARTED') return { eyebrow: '当前阶段 · 未开始', title: `准备开始「${phase.name}」。`, description: '前置阶段已经验收通过。由你明确开始后，阶段才会进入 ACTIVE。', label: '开始阶段', run: () => void phaseAction(phase, 'START'), to: routes.phaseDetail(goalId.value, phase.id) }
-    if (phase.status === 'ACTIVE') return { eyebrow: '当前阶段 · 进行中', title: `推进「${phase.name}」中的任务。`, description: `阶段内有 ${phase.progress.completedTasks} / ${phase.progress.totalTasks} 项必要任务已经完成。单次执行 100% 不会自动完成任务，也不会自动通过阶段验收。`, label: '查看阶段与任务', run: () => (activeTab.value = 'structure') }
+    if (phase.status === 'ACTIVE') return { eyebrow: '当前阶段 · 进行中', title: `推进「${phase.name}」中的任务。`, description: `阶段内有 ${phase.progress.completedTasks} / ${phase.progress.totalTasks} 项必要任务已经完成。单次执行 100% 不会自动完成任务，也不会自动通过阶段验收。`, label: '查看阶段与任务', run: () => setActiveTab('structure') }
     if (phase.status === 'PENDING_ACCEPTANCE') return { eyebrow: '当前阶段 · 待阶段验收', title: `「${phase.name}」已经具备验收条件。`, description: '任务完成只代表可以进入待验收，不等于阶段通过。请独立查看验收标准与证据。', label: '执行阶段验收', run: () => openPhaseAcceptance(phase), tone: 'accent' }
     if (phase.status === 'ON_HOLD') {
       const reopened = phase.statusBeforeHold === 'ACCEPTED'
@@ -130,27 +289,31 @@ const nextAction = computed<{
     if (tasks.value.length === 0) return { eyebrow: '无阶段目标', title: '还没有当前计划任务。', description: '无阶段目标不需要虚构阶段。请在 Working Plan 中直接添加具体、可执行的任务。', label: '打开 Working Plan', to: routes.goalPlan(goalId.value) }
     if (unfinishedTasks.value.length === 0) {
       if (value.prerequisites.met) return { eyebrow: '等待目标验收', title: '所有必要任务已经完成。', description: '任务完成不等于目标完成。请明确申请进入待验收，再独立确认目标验收。', label: '申请进入待验收', run: () => void goalAction('REQUEST_ACCEPTANCE'), tone: 'accent' }
-      return { eyebrow: '处理前置条件', title: '目标验收前置条件尚未满足。', description: value.prerequisites.reasons.join(' ') || '请检查计划与依赖关系。', label: '查看目标验收', run: () => (activeTab.value = 'acceptance') }
+      return { eyebrow: '处理前置条件', title: '目标验收前置条件尚未满足。', description: value.prerequisites.reasons.join(' ') || '请检查计划与依赖关系。', label: '查看目标验收', run: () => setActiveTab('acceptance') }
     }
-    return { eyebrow: '无阶段目标 · 执行中', title: `还有 ${unfinishedTasks.value.length} 项必要任务未完成。`, description: '开始任务、安排日期，并在每次执行后留下真实结果。必要任务全部完成且证据可检查后，才能进入待目标验收。', label: '查看目标任务', run: () => (activeTab.value = 'structure') }
+    return { eyebrow: '无阶段目标 · 执行中', title: `还有 ${unfinishedTasks.value.length} 项必要任务未完成。`, description: '开始任务、安排日期，并在每次执行后留下真实结果。必要任务全部完成且证据可检查后，才能进入待目标验收。', label: '查看目标任务', run: () => setActiveTab('structure') }
   }
-  return { eyebrow: '推进目标', title: '继续推进当前正式计划。', description: '检查阶段状态、任务完成情况和目标验收前置条件。', label: '查看阶段与任务', run: () => (activeTab.value = 'structure') }
+  return { eyebrow: '推进目标', title: '继续推进当前正式计划。', description: '检查阶段状态、任务完成情况和目标验收前置条件。', label: '查看阶段与任务', run: () => setActiveTab('structure') }
 })
 
 async function load() {
   const requestId = ++latestRequestId
+  const expectedGoalId = goalId.value
+  overviewController?.abort()
+  const controller = new AbortController()
+  overviewController = controller
   loading.value = true
   error.value = ''
   try {
-    const result = await api.get<GoalOverview>(`/goals/${goalId.value}/overview`)
-    if (requestId !== latestRequestId) return
+    const result = await api.get<GoalOverview>(`/goals/${encodeURIComponent(expectedGoalId)}/overview`, { signal: controller.signal })
+    if (requestId !== latestRequestId || expectedGoalId !== goalId.value || controller.signal.aborted) return
     overview.value = result.data
     priorityDraft.value = result.data.goal.priority
   } catch (e) {
-    if (requestId !== latestRequestId) return
+    if (requestId !== latestRequestId || expectedGoalId !== goalId.value || controller.signal.aborted) return
     error.value = errorMessage(e)
   } finally {
-    if (requestId === latestRequestId) loading.value = false
+    if (requestId === latestRequestId && !controller.signal.aborted) loading.value = false
   }
 }
 
@@ -265,14 +428,35 @@ function openReopenPlan(phase: Phase) {
 watch(
   goalId,
   () => {
-    activeTab.value = 'overview'
+    resetGoalRecords()
+    acceptanceOpen.value = false
+    activeTab.value = queryTab()
     overview.value = null
     error.value = ''
     loading.value = true
+    if (route.query.tab !== undefined && route.query.tab !== activeTab.value) syncTabQuery(activeTab.value)
     void load()
+    if (activeTab.value === 'records') void loadGoalRecords()
   },
 )
-onMounted(() => void load())
+watch(
+  () => route.query.tab,
+  () => {
+    const tab = queryTab()
+    if (route.query.tab !== undefined && route.query.tab !== tab) syncTabQuery(tab)
+    setActiveTab(tab, false)
+  },
+)
+onMounted(() => {
+  if (route.query.tab !== undefined && route.query.tab !== activeTab.value) syncTabQuery(activeTab.value)
+  void load()
+  if (activeTab.value === 'records') void loadGoalRecords()
+})
+onUnmounted(() => {
+  latestRequestId += 1
+  overviewController?.abort()
+  resetGoalRecords()
+})
 </script>
 
 <template>
@@ -411,10 +595,10 @@ onMounted(() => void load())
       </div>
 
       <nav class="tabs" aria-label="目标详情分区">
-        <button type="button" class="tab" :aria-selected="activeTab === 'overview'" role="tab" @click="activeTab = 'overview'">概览</button>
-        <button type="button" class="tab" :aria-selected="activeTab === 'structure'" role="tab" @click="activeTab = 'structure'">阶段与任务<span class="tab-count">{{ phases.length }} 阶段 · {{ tasks.length }} 任务</span></button>
-        <button type="button" class="tab" :aria-selected="activeTab === 'records'" role="tab" @click="activeTab = 'records'">行动与反馈<span class="tab-count">最近</span></button>
-        <button type="button" class="tab" :aria-selected="activeTab === 'acceptance'" role="tab" @click="activeTab = 'acceptance'">目标验收<span class="tab-count">{{ overview.goalAcceptances.length }}</span></button>
+        <button type="button" class="tab" :aria-selected="activeTab === 'overview'" role="tab" @click="setActiveTab('overview')">概览</button>
+        <button type="button" class="tab" :aria-selected="activeTab === 'structure'" role="tab" @click="setActiveTab('structure')">阶段与任务<span class="tab-count">{{ phases.length }} 阶段 · {{ tasks.length }} 任务</span></button>
+        <button type="button" class="tab" :aria-selected="activeTab === 'records'" role="tab" @click="setActiveTab('records')">行动与反馈<span class="tab-count">{{ goalRecordsLoaded ? goalRecordsPagination.total : '—' }}</span></button>
+        <button type="button" class="tab" :aria-selected="activeTab === 'acceptance'" role="tab" @click="setActiveTab('acceptance')">目标验收<span class="tab-count">{{ overview.goalAcceptances.length }}</span></button>
       </nav>
 
       <div v-if="activeTab === 'overview'" class="tab-panel">
@@ -538,34 +722,41 @@ onMounted(() => void load())
       <div v-else-if="activeTab === 'records'" class="tab-panel split-2">
         <section class="card card-pad">
           <div class="section-heading">
-            <div><h2 class="section-title">最近执行记录</h2><p class="section-kicker">执行事实独立保存；正式计划提交或历史版本恢复不会覆盖它们。</p></div>
+            <div>
+              <h2 class="section-title">行动记录</h2>
+              <p class="section-kicker">按记录日期与创建时间倒序展示该目标的真实执行事实；每页 10 条。</p>
+            </div>
+            <span class="small muted">{{ goalRecordsLoaded ? `共 ${goalRecordsPagination.total} 条` : '总数 —' }}</span>
           </div>
-          <ul v-if="overview.recentRecords.length" class="list-reset record-row-list">
-            <li v-for="record in overview.recentRecords" :key="record.id" class="record-row">
-              <div class="grow">
-                <p class="record-title"><RouterLink :to="routes.recordDetail(record.id)">{{ record.taskTitle }}</RouterLink></p>
-                <div class="meta-line">
-                  <span>{{ formatShortDate(record.recordDate) }}</span>
-                  <span v-if="record.phaseName">{{ record.phaseName }}</span>
-                  <span v-if="record.source === 'MANUAL'">手动补录</span>
-                  <span>记录日 {{ formatShortDate(record.recordDate) }}</span>
-                </div>
-                <p v-if="record.actualContent" class="small muted" style="margin: 0.45rem 0 0">{{ truncate(record.actualContent, 100) }}</p>
-              </div>
-              <div class="row">
-                <span class="badge" :class="record.status === 'PENDING' ? 'badge-pending' : 'badge-neutral'">{{ recordStatusLabel(record.status) }}</span>
-                <span class="badge" :class="record.result === null ? 'badge-neutral' : record.result === 0 ? 'badge-warning' : record.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'">{{ shortResultLabel(record.result) }}</span>
-              </div>
-            </li>
-          </ul>
-          <EmptyState v-else title="还没有执行记录" description="在日常安排中把任务放到某一天，系统才会生成 PENDING 记录。">
+          <ErrorBlock v-if="goalRecordsError" :message="goalRecordsError" @retry="loadGoalRecords" />
+          <div v-else-if="goalRecordsLoading || !goalRecordsLoaded" class="loading-block">
+            <LoadingBlock :rows="4" label="正在读取目标行动记录" />
+          </div>
+          <EmptyState v-else-if="goalRecords.length === 0" title="还没有执行记录" description="在日常安排中把任务放到某一天，系统才会生成 PENDING 记录。">
             <RouterLink :to="routes.tasks()" class="btn btn-secondary">去任务页安排</RouterLink>
           </EmptyState>
-          <div style="margin-top: 1rem"><RouterLink :to="routes.records()" class="text-link">查看全部行动记录<ArrowRight :size="15" aria-hidden="true" /></RouterLink></div>
+          <template v-else>
+            <div class="goal-records-list" aria-label="目标行动记录列表">
+              <RecordListItem
+                v-for="record in goalRecords"
+                :key="record.id"
+                :record="record"
+                @confirm="openGoalRecordConfirm"
+              />
+            </div>
+            <div class="pagination" aria-label="目标行动记录分页">
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="goalRecordsPagination.page <= 1" @click="goGoalRecordsPage(goalRecordsPagination.page - 1)">上一页</button>
+              <span>第 {{ goalRecordsPagination.page }} / {{ goalRecordsPagination.totalPages }} 页 · 共 {{ goalRecordsPagination.total }} 条</span>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="goalRecordsPagination.page >= goalRecordsPagination.totalPages" @click="goGoalRecordsPage(goalRecordsPagination.page + 1)">下一页</button>
+            </div>
+          </template>
+          <div style="margin-top: 1rem">
+            <RouterLink :to="{ path: routes.records(), query: { goalId } }" class="text-link">查看该目标全部行动记录<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
+          </div>
         </section>
         <section class="card card-pad">
           <div class="section-heading">
-            <div><h2 class="section-title">最近反馈</h2><p class="section-kicker">反馈是独立业务对象，不是执行记录的普通字段。</p></div>
+            <div><h2 class="section-title">最近反馈</h2><p class="section-kicker">仅显示最近 5 条；反馈是独立业务对象，不是执行记录的普通字段。</p></div>
           </div>
           <ul v-if="overview.recentFeedbacks.length" class="list-reset stack">
             <li v-for="item in overview.recentFeedbacks" :key="item.id" class="feedback-mini">
@@ -655,6 +846,16 @@ onMounted(() => void load())
       @accepted="load"
     />
 
+    <ExecutionConfirmModal
+      v-for="session in confirmSessions"
+      :key="session.key"
+      :open="confirmOpen && session.key === activeConfirmKey"
+      :record="session.record"
+      @close="closeGoalRecordConfirm(session.key)"
+      @confirmed="onGoalRecordConfirmed(session.key, $event)"
+      @conflict="onGoalRecordConflict(session.key)"
+    />
+
     <ConfirmDialog
       :open="Boolean(confirm)"
       :title="confirm?.title ?? ''"
@@ -669,6 +870,13 @@ onMounted(() => void load())
 </template>
 
 <style scoped>
+.goal-records-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
 .goal-breadcrumb {
   align-self: flex-start;
 }

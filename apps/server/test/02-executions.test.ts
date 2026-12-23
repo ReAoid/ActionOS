@@ -9,6 +9,7 @@ import {
   expectStatus,
   getWorkspace,
   ok,
+  saveWorkspace,
   scheduleTask,
   startTask,
   type TestHarness,
@@ -406,5 +407,405 @@ describe('查询与日期语义', () => {
     await ok(api(h.app, 'DELETE', `/api/v1/execution-records/${pending.id}`))
     const rangeAfter = await ok(api(h.app, 'GET', '/api/v1/execution-records?startDate=2026-12-20&endDate=2026-12-22&sortOrder=asc'))
     expect(rangeAfter.map((r: any) => r.id)).toEqual([actual.id])
+  })
+})
+
+describe('执行记录 DTO 的 Goal / Phase 可用性（D-01）', () => {
+  function byId(items: any[], id: string) {
+    const item = items.find((candidate: any) => candidate.id === id)
+    expect(item).toBeTruthy()
+    return item
+  }
+
+  it('列表、详情、schedule、确认、批量确认和补录都返回可用性字段，无阶段任务为 null', async () => {
+    const fixture = await createPlanFixture(h.app, {
+      phases: [{ name: '阶段一' }],
+      tasks: [
+        { title: '阶段任务', phaseIndex: 0 },
+        { title: '无阶段任务', phaseIndex: null },
+      ],
+    })
+    const phaseId = fixture.phases[0]!.id
+    const phasedTaskId = fixture.tasks[0]!.id
+    const unphasedTaskId = fixture.tasks[1]!.id
+    await ok(api(h.app, 'POST', `/api/v1/phases/${phaseId}/actions`, { action: 'START' }))
+
+    const planned = await scheduleTask(h.app, phasedTaskId, '2026-12-21', {}, 'availability-normal')
+    expect(planned).toMatchObject({
+      goalId: fixture.goalId,
+      goalTitle: '通过考试',
+      goalAvailable: true,
+      phaseId,
+      phaseName: '阶段一',
+      phaseAvailable: true,
+    })
+    expect(planned.taskSnapshot.phaseId).toBe(phaseId)
+
+    const unphased = await scheduleTask(h.app, unphasedTaskId, '2026-12-21', {}, 'availability-unphased')
+    expect(unphased).toMatchObject({
+      goalAvailable: true,
+      phaseId: null,
+      phaseName: null,
+      phaseStatus: null,
+      phaseSequence: null,
+      phaseAvailable: null,
+    })
+    expect(unphased.taskSnapshot.phaseId).toBeNull()
+
+    const list = await ok(api(h.app, 'GET', '/api/v1/execution-records?pageSize=20'))
+    expect(list).toHaveLength(2)
+    expect(byId(list, planned.id)).toMatchObject({
+      goalAvailable: true,
+      phaseId,
+      phaseName: '阶段一',
+      phaseAvailable: true,
+    })
+    expect(byId(list, unphased.id)).toMatchObject({
+      goalAvailable: true,
+      phaseId: null,
+      phaseName: null,
+      phaseAvailable: null,
+    })
+
+    const schedule = await ok(api(h.app, 'GET', '/api/v1/schedule?date=2026-12-21'))
+    expect(schedule.items).toHaveLength(2)
+    expect(byId(schedule.items, planned.id)).toMatchObject({
+      goalAvailable: true,
+      phaseId,
+      phaseAvailable: true,
+    })
+    expect(byId(schedule.items, unphased.id)).toMatchObject({
+      goalAvailable: true,
+      phaseId: null,
+      phaseAvailable: null,
+    })
+
+    const detail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${planned.id}`))
+    expect(detail).toMatchObject({ goalAvailable: true, phaseId, phaseName: '阶段一', phaseAvailable: true })
+    expect(detail.goal.deletedAt).toBeNull()
+    expect(detail.phase.deletedAt).toBeNull()
+    const unphasedDetail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${unphased.id}`))
+    expect(unphasedDetail).toMatchObject({
+      goalAvailable: true,
+      phaseId: null,
+      phaseName: null,
+      phaseAvailable: null,
+    })
+    expect(unphasedDetail.phase).toBeNull()
+
+    const confirmed = await confirmRecord(h.app, planned.id, 60, {
+      actualDate: '2026-12-21',
+      actualContent: '完成',
+    })
+    expect(confirmed).toMatchObject({ status: 'CONFIRMED', goalAvailable: true, phaseId, phaseAvailable: true })
+    const unphasedConfirmed = await confirmRecord(h.app, unphased.id, 100, { actualDate: '2026-12-21' })
+    expect(unphasedConfirmed).toMatchObject({
+      status: 'CONFIRMED',
+      goalAvailable: true,
+      phaseId: null,
+      phaseAvailable: null,
+    })
+
+    const pendingA = await scheduleTask(h.app, phasedTaskId, '2026-12-22', {}, 'availability-batch-a')
+    const pendingB = await scheduleTask(h.app, phasedTaskId, '2026-12-23', {}, 'availability-batch-b')
+    const batch = await ok(
+      api(h.app, 'POST', '/api/v1/execution-records/batch-confirm', {
+        taskId: phasedTaskId,
+        items: [
+          { recordId: pendingA.id, result: 100, actualDate: '2026-12-22' },
+          { recordId: pendingB.id, result: 'NOT_EXECUTED', actualDate: null },
+        ],
+      }),
+    )
+    expect(batch.updated).toHaveLength(2)
+    for (const updated of batch.updated) {
+      expect(updated).toMatchObject({ goalAvailable: true, phaseId, phaseAvailable: true })
+    }
+
+    const manual = await ok(
+      api(h.app, 'POST', `/api/v1/tasks/${phasedTaskId}/execution-records/manual`, {
+        actualDate: '2026-12-18',
+        result: 30,
+      }),
+    )
+    expect(manual).toMatchObject({ goalAvailable: true, phaseId, phaseName: '阶段一', phaseAvailable: true })
+    const manualUnphased = await ok(
+      api(h.app, 'POST', `/api/v1/tasks/${unphasedTaskId}/execution-records/manual`, {
+        actualDate: '2026-12-18',
+        result: 30,
+      }),
+    )
+    expect(manualUnphased).toMatchObject({ goalAvailable: true, phaseId: null, phaseAvailable: null })
+  })
+
+  it('Goal 软删除后历史记录仍返回，Goal 与 Phase 均不可链接；恢复后重新可用', async () => {
+    const f = await readyFixture()
+    const confirmedRecord = await scheduleTask(h.app, f.taskId, '2026-12-21', {}, 'availability-goal-confirmed')
+    await confirmRecord(h.app, confirmedRecord.id, 60, { actualDate: '2026-12-21' })
+    const pendingRecord = await scheduleTask(h.app, f.taskId, '2026-12-22', {}, 'availability-goal-pending')
+
+    await ok(api(h.app, 'DELETE', `/api/v1/goals/${f.goalId}`))
+
+    const list = await ok(api(h.app, 'GET', `/api/v1/execution-records?taskId=${f.taskId}&pageSize=20`))
+    expect(list.map((record: any) => record.id).sort()).toEqual(
+      [confirmedRecord.id, pendingRecord.id].sort(),
+    )
+    for (const record of list) {
+      expect(record).toMatchObject({
+        goalId: f.goalId,
+        goalTitle: '通过考试',
+        goalAvailable: false,
+        phaseId: f.phaseId,
+        phaseName: '阶段一',
+        phaseAvailable: false,
+      })
+    }
+    const byGoal = await ok(api(h.app, 'GET', `/api/v1/execution-records?goalId=${f.goalId}`))
+    expect(byGoal).toHaveLength(2)
+
+    const detail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${confirmedRecord.id}`))
+    expect(detail).toMatchObject({
+      goalAvailable: false,
+      phaseId: f.phaseId,
+      phaseName: '阶段一',
+      phaseAvailable: false,
+    })
+    expect(detail.goal.deletedAt).not.toBeNull()
+    expect(detail.phase.deletedAt).toBeNull()
+
+    const schedule = await ok(api(h.app, 'GET', '/api/v1/schedule?date=2026-12-22'))
+    expect(schedule.items).toHaveLength(1)
+    expect(schedule.items[0]).toMatchObject({
+      id: pendingRecord.id,
+      goalAvailable: false,
+      phaseId: f.phaseId,
+      phaseAvailable: false,
+    })
+
+    const confirmed = await confirmRecord(h.app, pendingRecord.id, 100, { actualDate: '2026-12-22' })
+    expect(confirmed).toMatchObject({ status: 'CONFIRMED', goalAvailable: false, phaseAvailable: false })
+
+    const manual = await ok(
+      api(h.app, 'POST', `/api/v1/tasks/${f.taskId}/execution-records/manual`, {
+        actualDate: '2026-12-18',
+        result: 30,
+      }),
+    )
+    expect(manual).toMatchObject({ goalAvailable: false, phaseId: f.phaseId, phaseAvailable: false })
+
+    await ok(api(h.app, 'POST', `/api/v1/goals/${f.goalId}/restore`))
+    const restored = await ok(api(h.app, 'GET', `/api/v1/execution-records/${confirmedRecord.id}`))
+    expect(restored).toMatchObject({ goalAvailable: true, phaseId: f.phaseId, phaseAvailable: true })
+  })
+
+  it('Phase 软删除后历史记录仍返回，仅 Phase 不可链接；恢复后重新可用，Task 软删除不改变规则', async () => {
+    const f = await readyFixture()
+    const record = await scheduleTask(h.app, f.taskId, '2026-12-21', {}, 'availability-phase-deleted')
+    await ok(api(h.app, 'DELETE', `/api/v1/phases/${f.phaseId}`))
+
+    const list = await ok(api(h.app, 'GET', `/api/v1/execution-records?taskId=${f.taskId}`))
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      id: record.id,
+      goalId: f.goalId,
+      goalTitle: '通过考试',
+      goalAvailable: true,
+      phaseId: f.phaseId,
+      phaseName: '阶段一',
+      phaseAvailable: false,
+    })
+    const detail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(detail).toMatchObject({
+      goalAvailable: true,
+      phaseId: f.phaseId,
+      phaseName: '阶段一',
+      phaseAvailable: false,
+    })
+    expect(detail.goal.deletedAt).toBeNull()
+    expect(detail.phase.deletedAt).not.toBeNull()
+
+    const schedule = await ok(api(h.app, 'GET', '/api/v1/schedule?date=2026-12-21'))
+    expect(schedule.items).toHaveLength(1)
+    expect(schedule.items[0]).toMatchObject({
+      goalAvailable: true,
+      phaseId: f.phaseId,
+      phaseAvailable: false,
+    })
+
+    const confirmed = await confirmRecord(h.app, record.id, 60, { actualDate: '2026-12-21' })
+    expect(confirmed).toMatchObject({
+      status: 'CONFIRMED',
+      goalAvailable: true,
+      phaseId: f.phaseId,
+      phaseAvailable: false,
+    })
+
+    await ok(api(h.app, 'POST', `/api/v1/phases/${f.phaseId}/restore`))
+    const restored = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(restored).toMatchObject({ goalAvailable: true, phaseId: f.phaseId, phaseAvailable: true })
+
+    await ok(api(h.app, 'DELETE', `/api/v1/tasks/${f.taskId}`))
+    const afterTaskDelete = await ok(api(h.app, 'GET', `/api/v1/execution-records?taskId=${f.taskId}`))
+    expect(afterTaskDelete).toHaveLength(1)
+    expect(afterTaskDelete[0]).toMatchObject({
+      id: record.id,
+      goalAvailable: true,
+      phaseId: f.phaseId,
+      phaseAvailable: true,
+      taskDeletedAt: expect.any(String),
+    })
+    const detailAfterTaskDelete = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(detailAfterTaskDelete).toMatchObject({ goalAvailable: true, phaseAvailable: true })
+  })
+
+  it('Phase 已移出当前计划但未软删除时仍可链接；Task 移出也不改变 Goal/Phase 可用性', async () => {
+    const f = await readyFixture()
+    const record = await scheduleTask(h.app, f.taskId, '2026-12-21', {}, 'availability-phase-removed')
+    const workspace = await getWorkspace(h.app, f.goalId)
+    const plan = workspace.plan
+    plan.phases = plan.phases.filter((phase: any) => phase.id !== f.phaseId)
+    plan.tasks = plan.tasks.filter((task: any) => task.id !== f.taskId)
+    plan.taskDependencies = []
+    const saved = await saveWorkspace(h.app, f.goalId, plan, workspace)
+    await commitWorkspace(h.app, f.goalId, '移出阶段与任务', { baseVersionId: saved.baseVersionId })
+
+    const task = await ok(api(h.app, 'GET', `/api/v1/tasks/${f.taskId}?includeHistory=false`))
+    expect(task.removedFromPlanAt).toBeTruthy()
+    expect(task.phaseId).toBe(f.phaseId)
+    const phase = await ok(api(h.app, 'GET', `/api/v1/phases/${f.phaseId}`))
+    expect(phase.removedFromPlanAt).toBeTruthy()
+    expect(phase.deletedAt).toBeNull()
+
+    const list = await ok(api(h.app, 'GET', `/api/v1/execution-records?taskId=${f.taskId}`))
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      id: record.id,
+      goalAvailable: true,
+      phaseId: f.phaseId,
+      phaseName: '阶段一',
+      phaseAvailable: true,
+      taskRemovedFromPlanAt: expect.any(String),
+    })
+    const detail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(detail).toMatchObject({ goalAvailable: true, phaseId: f.phaseId, phaseAvailable: true })
+
+    // Existing schedule scope still excludes removed tasks; this is not a DTO change.
+    const schedule = await ok(api(h.app, 'GET', '/api/v1/schedule?date=2026-12-21'))
+    expect(schedule.items).toHaveLength(0)
+
+    // Goal deletion still degrades a removed-but-not-deleted Phase.
+    await ok(api(h.app, 'DELETE', `/api/v1/goals/${f.goalId}`))
+    const afterGoalDelete = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(afterGoalDelete).toMatchObject({
+      goalAvailable: false,
+      phaseId: f.phaseId,
+      phaseAvailable: false,
+    })
+  })
+
+  it('任务迁移阶段后可用性按当前联表关系计算，snapshotPhaseId 历史归属保持不变', async () => {
+    const fixture = await createPlanFixture(h.app, {
+      phases: [{ name: '阶段 A' }, { name: '阶段 B' }],
+      tasks: [
+        { title: '迁移任务', phaseIndex: 0 },
+        { title: '阶段 A 收尾任务', phaseIndex: 0 },
+      ],
+    })
+    const phaseA = fixture.phases[0]!
+    const phaseB = fixture.phases[1]!
+    const taskId = fixture.tasks[0]!.id
+    await ok(api(h.app, 'POST', `/api/v1/phases/${phaseA.id}/actions`, { action: 'START' }))
+    const record = await scheduleTask(h.app, taskId, '2026-12-10', {}, 'availability-migration')
+    expect(record).toMatchObject({
+      goalAvailable: true,
+      phaseId: phaseA.id,
+      phaseName: '阶段 A',
+      phaseAvailable: true,
+    })
+    expect(record.taskSnapshot.phaseId).toBe(phaseA.id)
+
+    const workspace = await getWorkspace(h.app, fixture.goalId)
+    const plan = workspace.plan
+    const planTask = plan.tasks.find((task: any) => task.id === taskId)
+    planTask.phaseId = phaseB.id
+    const saved = await saveWorkspace(h.app, fixture.goalId, plan, workspace)
+    await commitWorkspace(h.app, fixture.goalId, '将迁移任务移动到阶段 B', {
+      baseVersionId: saved.baseVersionId,
+    })
+
+    const list = await ok(api(h.app, 'GET', `/api/v1/execution-records?taskId=${taskId}`))
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      id: record.id,
+      goalAvailable: true,
+      phaseId: phaseB.id,
+      phaseName: '阶段 B',
+      phaseAvailable: true,
+    })
+    expect(list[0].taskSnapshot.phaseId).toBe(phaseA.id)
+
+    const bySnapshot = await ok(
+      api(h.app, 'GET', `/api/v1/execution-records?snapshotPhaseId=${phaseA.id}`),
+    )
+    expect(bySnapshot.map((item: any) => item.id)).toEqual([record.id])
+    expect(bySnapshot[0]).toMatchObject({
+      goalAvailable: true,
+      phaseId: phaseB.id,
+      phaseName: '阶段 B',
+      phaseAvailable: true,
+    })
+    expect(bySnapshot[0].taskSnapshot.phaseId).toBe(phaseA.id)
+
+    const detail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(detail).toMatchObject({
+      goalAvailable: true,
+      phaseId: phaseB.id,
+      phaseName: '阶段 B',
+      phaseAvailable: true,
+    })
+    expect(detail.taskSnapshot.phaseId).toBe(phaseA.id)
+
+    // Availability follows the current phase link; the historical snapshot still says A.
+    await ok(api(h.app, 'DELETE', `/api/v1/phases/${phaseB.id}`))
+    const afterDelete = await ok(api(h.app, 'GET', `/api/v1/execution-records/${record.id}`))
+    expect(afterDelete).toMatchObject({
+      goalAvailable: true,
+      phaseId: phaseB.id,
+      phaseName: '阶段 B',
+      phaseAvailable: false,
+    })
+    expect(afterDelete.taskSnapshot.phaseId).toBe(phaseA.id)
+  })
+
+  it('task.phaseId 指向不存在的阶段时 phaseId 输出仍为 null，phaseAvailable 为 false', async () => {
+    const f = await readyFixture()
+    await scheduleTask(h.app, f.taskId, '2026-12-21', {}, 'availability-dangling')
+    const raw = h.ctx.database.raw
+    raw.pragma('foreign_keys = OFF')
+    try {
+      raw.prepare('UPDATE tasks SET phase_id = ? WHERE id = ?').run('missing-phase', f.taskId)
+    } finally {
+      raw.pragma('foreign_keys = ON')
+    }
+
+    const list = await ok(api(h.app, 'GET', `/api/v1/execution-records?taskId=${f.taskId}`))
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      goalAvailable: true,
+      phaseId: null,
+      phaseName: null,
+      phaseStatus: null,
+      phaseSequence: null,
+      phaseAvailable: false,
+    })
+    expect(list[0].taskSnapshot.phaseId).toBe(f.phaseId)
+    const detail = await ok(api(h.app, 'GET', `/api/v1/execution-records/${list[0].id}`))
+    expect(detail).toMatchObject({
+      goalAvailable: true,
+      phaseId: null,
+      phaseName: null,
+      phaseAvailable: false,
+    })
+    expect(detail.phase).toBeNull()
   })
 })

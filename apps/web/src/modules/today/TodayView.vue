@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   ArrowLeft,
@@ -8,7 +8,6 @@ import {
   Check,
   CircleAlert,
   Clock3,
-  CornerDownRight,
   ListChecks,
   RotateCcw,
   Sparkles,
@@ -23,14 +22,22 @@ import PageHeader from '../../shared/components/PageHeader.vue'
 import StatusBadge from '../../shared/components/StatusBadge.vue'
 import { useAppStore } from '../../stores/app'
 import { addDays, relativeDateLabel, weekdayLabel } from '../../shared/utils/date'
-import {
-  formatDate,
-  formatShortDate,
-  goalStatusLabel,
-  priorityLabel,
-  shortResultLabel,
-} from '../../shared/utils/format'
+import { formatDate, formatShortDate, goalStatusLabel, priorityLabel } from '../../shared/utils/format'
+import { routes } from '../../shared/utils/routes'
 import ExecutionConfirmModal from '../records/ExecutionConfirmModal.vue'
+import TodayRecordRow from './components/TodayRecordRow.vue'
+import {
+  aggregateTodayGoals,
+  applyConfirmedRecord,
+  getCompletionCriteriaSummary,
+  getGoalDisplayName,
+  getGoalLinkState,
+  getPhaseDisplayName,
+  getPhaseLinkState,
+  isValidIsoDate,
+  partitionTodayRecords,
+  resolveTodayFocusRecord,
+} from './todayModel'
 
 const app = useAppStore()
 const date = ref(app.today)
@@ -38,29 +45,53 @@ const data = ref<ScheduleResponse | null>(null)
 const loading = ref(true)
 const error = ref('')
 const confirmOpen = ref(false)
-const activeRecord = ref<ExecutionRecordItem | null>(null)
+interface TodayConfirmSession {
+  key: number
+  record: ExecutionRecordItem
+}
+const confirmSessions = ref<TodayConfirmSession[]>([])
+const activeConfirmKey = ref(0)
+let confirmSessionSeed = 0
+let disposed = false
 let requestSequence = 0
+let activeController: AbortController | null = null
 
-const relative = computed(() => relativeDateLabel(date.value, app.today))
+const validDate = computed(() => isValidIsoDate(date.value))
+const isToday = computed(() => validDate.value && date.value === app.today)
+const relative = computed(() => (validDate.value ? relativeDateLabel(date.value, app.today) : ''))
 const title = computed(() => {
+  if (!validDate.value) return '请选择要查看的日期。'
   if (relative.value === '今天') return '今天，先完成最重要的一步。'
   if (relative.value === '明天') return '提前看清明天的行动。'
   if (relative.value === '昨天') return '回看昨天的行动，确认事实。'
   return `${formatShortDate(date.value)}的行动安排`
 })
-const focusRecord = computed(() => data.value?.items.find((item) => item.id === data.value?.focusRecordId) ?? null)
-const pendingItems = computed(() => data.value?.items.filter((item) => item.status === 'PENDING') ?? [])
-const confirmedItems = computed(() => data.value?.items.filter((item) => item.status === 'CONFIRMED') ?? [])
-const blockedItems = computed(() => data.value?.items.filter((item) => item.result === 0) ?? [])
-const goalSummaries = computed(() => {
-  const map = new Map<string, { id: string; title: string; status: string; phaseName: string | null; count: number }>()
-  for (const item of data.value?.items ?? []) {
-    const current = map.get(item.goalId)
-    if (current) current.count += 1
-    else map.set(item.goalId, { id: item.goalId, title: item.goalTitle, status: item.goalStatus, phaseName: item.phaseName, count: 1 })
-  }
-  return [...map.values()].slice(0, 5)
-})
+const dateHeading = computed(() =>
+  validDate.value ? `${formatDate(date.value)} · ${weekdayLabel(date.value)}` : '',
+)
+const dayWord = computed(() => (isToday.value ? '今天' : '这一天'))
+
+const groups = computed(() => partitionTodayRecords(data.value?.items))
+const pendingItems = computed(() => groups.value.pending)
+const blockedItems = computed(() => groups.value.blocked)
+const otherConfirmedItems = computed(() => groups.value.otherConfirmed)
+const confirmedItems = computed(() => [...groups.value.blocked, ...groups.value.otherConfirmed])
+const focusRecord = computed(() => resolveTodayFocusRecord(data.value?.items, data.value?.focusRecordId))
+const focusGoal = computed(() => (focusRecord.value ? getGoalLinkState(focusRecord.value) : null))
+const focusPhase = computed(() => (focusRecord.value ? getPhaseLinkState(focusRecord.value) : null))
+const focusPhaseName = computed(() => (focusRecord.value ? getPhaseDisplayName(focusRecord.value) : ''))
+const focusCriteria = computed(() => (focusRecord.value ? getCompletionCriteriaSummary(focusRecord.value) : null))
+const focusUnavailable = computed(() => pendingItems.value.length > 0 && !focusRecord.value)
+const hasItems = computed(() => Boolean(data.value?.items.length))
+const goalSummaries = computed(() => aggregateTodayGoals(data.value?.items))
+const refreshing = computed(() => loading.value && Boolean(data.value))
+const overviewAriaLabel = computed(() => (isToday.value ? '今日概览' : '所选日期概览'))
+const emptyListDescription = computed(
+  () =>
+    `没有安排不代表没有执行，也不代表未执行。你可以去任务页${isToday.value ? '为今天' : '为这一天'}创建一条新的日常安排。`,
+)
+const loadingLabel = computed(() => (isToday.value ? '正在读取今日安排' : '正在读取这一天的安排'))
+
 const scheduleSummary = computed(() => {
   const counts = data.value?.counts
   if (!counts || counts.total === 0) return '没有已安排的记录'
@@ -70,21 +101,49 @@ const scheduleSummary = computed(() => {
   return pieces.join(' · ')
 })
 
-async function load() {
+async function load(options: { reset?: boolean } = {}) {
+  const requestedDate = date.value
   const sequence = ++requestSequence
-  loading.value = true
+  activeController?.abort()
+  activeController = null
   error.value = ''
+  if (options.reset !== false) data.value = null
+  // 空值 / 非法日期：不请求，也不把任何日期交给格式化函数。
+  if (!isValidIsoDate(requestedDate)) {
+    data.value = null
+    loading.value = false
+    return
+  }
+  loading.value = true
+  const controller = new AbortController()
+  activeController = controller
   try {
-    const result = await api.get<ScheduleResponse>(`/schedule?date=${encodeURIComponent(date.value)}`)
-    if (sequence === requestSequence) data.value = result.data
+    const result = await api.get<ScheduleResponse>(`/schedule?date=${encodeURIComponent(requestedDate)}`, {
+      signal: controller.signal,
+    })
+    // 同时校验请求代次、当前日期、响应归属日期与取消状态，任何旧响应都不得覆盖当前数据。
+    if (
+      sequence !== requestSequence ||
+      requestedDate !== date.value ||
+      controller.signal.aborted ||
+      result.data.date !== requestedDate
+    ) {
+      return
+    }
+    data.value = result.data
   } catch (e) {
-    if (sequence === requestSequence) error.value = errorMessage(e)
+    if (sequence !== requestSequence || requestedDate !== date.value || controller.signal.aborted) return
+    error.value = errorMessage(e)
   } finally {
-    if (sequence === requestSequence) loading.value = false
+    if (sequence === requestSequence) {
+      loading.value = false
+      if (activeController === controller) activeController = null
+    }
   }
 }
 
 function shiftDate(days: number) {
+  if (!isValidIsoDate(date.value)) return
   date.value = addDays(date.value, days)
 }
 
@@ -92,36 +151,88 @@ function goToday() {
   date.value = app.today
 }
 
+function closeConfirm(key: number) {
+  if (disposed || activeConfirmKey.value !== key) return
+  // Keep the session until its request settles so a late success can refresh.
+  confirmOpen.value = false
+}
+
 function openConfirm(record: ExecutionRecordItem) {
-  activeRecord.value = record
+  // 只有 PENDING 才能确认；focusRecordId 异常指向已确认记录时同样不会打开确认。
+  if (!record || record.status !== 'PENDING' || record.deletedAt) return
+  if (confirmOpen.value) return
+  confirmSessionSeed += 1
+  const key = confirmSessionSeed
+  confirmSessions.value.push({ key, record })
+  activeConfirmKey.value = key
   confirmOpen.value = true
 }
 
-function onConfirmed() {
+function onConfirmed(key: number, updated: ExecutionRecordItem) {
+  const session = confirmSessions.value.find((item) => item.key === key)
+  if (disposed || !session || session.record.id !== updated.id) return
+  confirmSessions.value = confirmSessions.value.filter((item) => item.key !== key)
+  if (activeConfirmKey.value === key) {
+    confirmOpen.value = false
+    activeConfirmKey.value = 0
+  }
+  const current = data.value
+  if (current && validDate.value && current.date === date.value) {
+    // 先使用弹窗返回的完整记录更新当前日期；recordDate 跨日时从当前日期移除。
+    data.value = applyConfirmedRecord(current, updated)
+  }
+  // 再刷新当前日期（保留先行更新的内容，失败时仍由 error 状态兜底）。
+  void load({ reset: false })
+}
+
+function onConflict(key: number) {
+  const session = confirmSessions.value.find((item) => item.key === key)
+  if (disposed || !session) return
+  confirmSessions.value = confirmSessions.value.filter((item) => item.key !== key)
+  // 记录已在别处确认：关闭旧弹窗、清空旧 PENDING 数据后刷新，避免对同一旧记录重复提交。
+  if (activeConfirmKey.value === key) {
+    confirmOpen.value = false
+    activeConfirmKey.value = 0
+  }
   void load()
 }
 
-watch(date, () => void load())
+function onDateChanged() {
+  if (activeConfirmKey.value) closeConfirm(activeConfirmKey.value)
+  void load()
+}
+
+watch(date, onDateChanged, { flush: 'sync' })
 watch(
   () => app.today,
   (today, previous) => {
     if (date.value === previous) date.value = today
   },
 )
+
 onMounted(() => void load())
+
+onBeforeUnmount(() => {
+  disposed = true
+  requestSequence += 1
+  activeController?.abort()
+  activeController = null
+  confirmSessions.value = []
+  activeConfirmKey.value = 0
+})
 </script>
 
 <template>
   <div class="page today-page">
     <PageHeader eyebrow="Today / 今日行动" :title="title">
       <p class="page-subtitle">
-        {{ formatDate(date) }} · {{ weekdayLabel(date) }}
+        {{ dateHeading || '请选择有效日期' }}
         <span v-if="relative" class="relative-tag">{{ relative }}</span>
         <span> · 业务时区 {{ app.timeZone }}</span>
       </p>
       <template #actions>
         <div class="date-nav" role="group" aria-label="切换查看日期">
-          <button type="button" class="icon-button" aria-label="前一天" @click="shiftDate(-1)">
+          <button type="button" class="icon-button" aria-label="前一天" :disabled="!validDate" @click="shiftDate(-1)">
             <ArrowLeft :size="18" aria-hidden="true" />
           </button>
           <label class="date-input-wrap">
@@ -129,7 +240,7 @@ onMounted(() => void load())
             <CalendarDays :size="17" aria-hidden="true" />
             <input v-model="date" class="date-input" type="date" aria-label="选择要查看的日期" />
           </label>
-          <button type="button" class="icon-button" aria-label="后一天" @click="shiftDate(1)">
+          <button type="button" class="icon-button" aria-label="后一天" :disabled="!validDate" @click="shiftDate(1)">
             <ArrowRight :size="18" aria-hidden="true" />
           </button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="date === app.today" @click="goToday">回到今天</button>
@@ -139,23 +250,44 @@ onMounted(() => void load())
 
     <ErrorBlock v-if="error" :message="error" @retry="load" />
 
+    <section v-else-if="!validDate" class="card card-pad invalid-date-card" role="status" data-testid="today-invalid-date">
+      <EmptyState
+        title="请选择有效日期"
+        description="日期为空或无效时，不会读取安排，也不会格式化或显示其他日期的记录。"
+      >
+        <button type="button" class="btn btn-primary" @click="goToday">回到今天</button>
+      </EmptyState>
+    </section>
+
     <template v-else>
-      <section class="today-overview" aria-label="今日概览">
+      <section class="today-overview" :aria-label="overviewAriaLabel">
         <div class="overview-main">
           <div class="overview-topline">
             <span class="eyebrow" style="color: #8ed8cb">行动节奏</span>
             <span class="dark-label">{{ scheduleSummary }}</span>
           </div>
           <div v-if="loading && !data" class="overview-skeleton">
-            <LoadingBlock :rows="2" label="正在读取今日安排" />
+            <LoadingBlock :rows="2" :label="loadingLabel" />
           </div>
           <template v-else>
             <div class="overview-copy">
-              <h2>{{ pendingItems.length ? `还有 ${pendingItems.length} 条结果等待你确认。` : confirmedItems.length ? '今天的记录都已经确认。' : '今天还没有已安排的任务。' }}</h2>
+              <h2>
+                {{
+                  pendingItems.length
+                    ? `还有 ${pendingItems.length} 条结果等待你确认。`
+                    : confirmedItems.length
+                      ? isToday
+                        ? '今天的记录都已经确认。'
+                        : '这一天的记录都已经确认。'
+                      : isToday
+                        ? '今天还没有已安排的任务。'
+                        : '这一天还没有已安排的任务。'
+                }}
+              </h2>
               <p>
                 <template v-if="pendingItems.length">待确认不等于未执行。没有留下反馈的安排会一直保持待确认，不会被系统自动判定。</template>
                 <template v-else-if="confirmedItems.length">每一条执行结果都已经成为事实。现在可以回看记录，或为接下来的一天做安排。</template>
-                <template v-else>去任务页选择一个可以推进的任务，安排到今天开始行动。</template>
+                <template v-else>去任务页选择一个可以推进的任务，{{ isToday ? '安排到今天' : '安排到这一天' }}开始行动。</template>
               </p>
             </div>
             <div class="overview-metrics">
@@ -179,34 +311,78 @@ onMounted(() => void load())
           </template>
         </div>
 
-        <div class="focus-card card">
+        <div class="focus-card card" data-testid="today-focus-card">
           <div class="focus-top">
             <span class="focus-kicker"><Sparkles :size="15" aria-hidden="true" />当前行动</span>
             <span v-if="focusRecord" class="badge badge-pending">待确认</span>
-            <span v-else-if="data?.items.length" class="badge badge-success">待确认已清空</span>
+            <span v-else-if="pendingItems.length" class="badge badge-neutral">待确认 {{ pendingItems.length }} 条</span>
+            <span v-else-if="hasItems" class="badge badge-success">待确认已清空</span>
           </div>
-          <template v-if="focusRecord">
-            <p class="focus-goal">{{ focusRecord.goalTitle }}<span v-if="focusRecord.phaseName"> · {{ focusRecord.phaseName }}</span></p>
-            <h2 class="focus-title">{{ focusRecord.taskTitle }}</h2>
+          <template v-if="focusRecord && focusCriteria && focusGoal && focusPhase">
+            <div class="focus-context">
+              <span class="focus-context-item">
+                <span class="context-prefix">当前目标：</span>
+                <RouterLink
+                  v-if="focusGoal.available"
+                  :to="routes.goalDetail(focusRecord.goalId)"
+                  class="focus-goal-link"
+                  data-testid="today-focus-goal-link"
+                >{{ getGoalDisplayName(focusRecord) }}</RouterLink>
+                <span v-else class="focus-goal focus-goal-unavailable" data-testid="today-focus-goal-unavailable">
+                  {{ getGoalDisplayName(focusRecord) }}<span v-if="focusGoal.note" class="context-note"> · {{ focusGoal.note }}</span>
+                </span>
+              </span>
+              <span class="focus-context-sep" aria-hidden="true">·</span>
+              <span class="focus-context-item">
+                <span class="context-prefix">当前阶段：</span>
+                <RouterLink
+                  v-if="focusPhase.available && focusRecord.phaseId"
+                  :to="routes.phaseDetail(focusRecord.goalId, focusRecord.phaseId)"
+                  class="focus-goal-link"
+                  data-testid="today-focus-phase-link"
+                >{{ focusPhaseName }}</RouterLink>
+                <span
+                  v-else
+                  class="focus-goal"
+                  :class="{ 'focus-goal-unavailable': focusPhase.hasPhase }"
+                  data-testid="today-focus-phase-text"
+                >
+                  {{ focusPhaseName }}<span v-if="focusPhase.note" class="context-note"> · {{ focusPhase.note }}</span>
+                </span>
+              </span>
+            </div>
+            <h2 class="focus-title">
+              <RouterLink :to="routes.taskDetail(focusRecord.taskId)" class="focus-title-link" data-testid="today-focus-task-link">{{ focusRecord.taskTitle }}</RouterLink>
+            </h2>
             <div class="focus-meta">
               <span><Clock3 :size="14" aria-hidden="true" />{{ focusRecord.taskPlannedTime ?? '未设置时间' }}</span>
               <span>原计划 {{ formatShortDate(focusRecord.plannedDate) }}</span>
               <span :class="`priority-${focusRecord.taskPriority}`">{{ priorityLabel(focusRecord.taskPriority) }}优先级</span>
             </div>
+            <p class="criteria-line focus-criteria" data-testid="today-focus-criteria">
+              <span class="criteria-label">{{ focusCriteria.label }}：</span>{{ focusCriteria.text }}
+            </p>
             <p class="focus-desc">
               这条安排还没有确认执行结果。完成后，点击按钮记录你实际取得了什么成果。
             </p>
-            <button type="button" class="btn btn-accent btn-lg focus-action" @click="openConfirm(focusRecord)">
+            <button type="button" class="btn btn-accent btn-lg focus-action" data-testid="today-focus-confirm" @click="openConfirm(focusRecord)">
               <Check :size="19" aria-hidden="true" />填写执行结果
             </button>
+          </template>
+          <template v-else-if="focusUnavailable">
+            <div class="focus-empty">
+              <div class="focus-empty-icon" aria-hidden="true"><CircleAlert :size="24" /></div>
+              <h2>请从待确认列表选择行动。</h2>
+              <p>当前行动暂时无法定位；下方仍有 {{ pendingItems.length }} 条待确认记录，可以直接填写执行结果。</p>
+            </div>
           </template>
           <template v-else>
             <div class="focus-empty">
               <div class="focus-empty-icon" aria-hidden="true"><Target :size="24" /></div>
-              <h2>{{ data?.items.length ? '没有等待确认的行动。' : '为今天安排第一步。' }}</h2>
-              <p v-if="data?.items.length">你可以查看今日已确认记录，或切换到其他日期回看。</p>
+              <h2>{{ hasItems ? '没有等待确认的行动。' : isToday ? '为今天安排第一步。' : '为这一天安排第一步。' }}</h2>
+              <p v-if="hasItems">你可以查看{{ dayWord }}已确认记录，或切换到其他日期回看。</p>
               <p v-else>任务必须先有日常安排，才会生成一条 PENDING 执行记录。</p>
-              <RouterLink to="/tasks" class="btn btn-primary"><ListChecks :size="17" aria-hidden="true" />去任务页安排</RouterLink>
+              <RouterLink :to="routes.tasks()" class="btn btn-primary"><ListChecks :size="17" aria-hidden="true" />去任务页安排</RouterLink>
             </div>
           </template>
         </div>
@@ -216,94 +392,53 @@ onMounted(() => void load())
         <section class="card card-pad" aria-labelledby="today-list-title">
           <div class="section-heading">
             <div>
-              <h2 id="today-list-title" class="section-title">今日安排</h2>
+              <h2 id="today-list-title" class="section-title">{{ isToday ? '今日安排' : '这一天安排' }}</h2>
               <p class="section-kicker">每条安排都是独立记录；同一任务的多条记录不会被合并。</p>
             </div>
-            <RouterLink to="/records" class="text-link">查看全部行动记录<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
+            <RouterLink :to="routes.records()" class="text-link">查看全部行动记录<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
           </div>
 
-          <div v-if="loading && !data" class="loading-block"><LoadingBlock :rows="4" /></div>
+          <div v-if="loading && !data" class="loading-block"><LoadingBlock :rows="4" :label="loadingLabel" /></div>
           <EmptyState
             v-else-if="data && data.items.length === 0"
             title="这一天没有已安排的任务"
-            description="没有安排不代表没有执行，也不代表未执行。你可以去任务页为今天创建一条新的日常安排。"
+            :description="emptyListDescription"
           >
-            <RouterLink to="/tasks" class="btn btn-primary"><ListChecks :size="17" aria-hidden="true" />去安排任务</RouterLink>
+            <RouterLink :to="routes.tasks()" class="btn btn-primary"><ListChecks :size="17" aria-hidden="true" />去安排任务</RouterLink>
           </EmptyState>
-          <template v-else>
-            <div v-if="pendingItems.length" class="schedule-group">
+          <template v-else-if="data">
+            <p v-if="refreshing" class="refresh-note" role="status" data-testid="today-refreshing">正在刷新最新安排…</p>
+
+            <div v-if="pendingItems.length" class="schedule-group" data-testid="today-pending-group">
               <div class="group-heading">
                 <span class="group-dot pending" aria-hidden="true" />
                 <h3>待确认 <span>{{ pendingItems.length }}</span></h3>
                 <span class="tiny muted">尚未留下结果，不自动转为未执行</span>
               </div>
               <ul class="list-reset schedule-list">
-                <li v-for="item in pendingItems" :key="item.id" class="schedule-row">
-                  <div class="schedule-time">
-                    <span>{{ item.taskPlannedTime ?? '—' }}</span>
-                    <small v-if="item.taskEstimatedDuration">{{ item.taskEstimatedDuration }} 分钟</small>
-                  </div>
-                  <div class="grow schedule-body">
-                    <div class="row between align-start">
-                      <div class="grow">
-                        <RouterLink :to="`/tasks/${item.taskId}`" class="schedule-title">{{ item.taskTitle }}</RouterLink>
-                        <div class="meta-line">
-                          <RouterLink :to="`/goals/${item.goalId}`">{{ item.goalTitle }}</RouterLink>
-                          <span v-if="item.phaseName">{{ item.phaseName }}</span>
-                          <span :class="`priority-${item.taskPriority}`">{{ priorityLabel(item.taskPriority) }}优先级</span>
-                          <span>计划 {{ formatShortDate(item.plannedDate) }}</span>
-                        </div>
-                      </div>
-                      <span class="badge badge-pending">待确认</span>
-                    </div>
-                    <div class="schedule-actions">
-                      <button type="button" class="btn btn-primary btn-sm" @click="openConfirm(item)">
-                        <Check :size="15" aria-hidden="true" />填写执行结果
-                      </button>
-                      <RouterLink :to="`/records?taskId=${item.taskId}&batch=1`" class="btn btn-ghost btn-sm">
-                        同任务跨日期批量确认
-                      </RouterLink>
-                      <RouterLink :to="`/records/${item.id}`" class="text-link small">查看记录</RouterLink>
-                    </div>
-                  </div>
-                </li>
+                <TodayRecordRow v-for="item in pendingItems" :key="item.id" :record="item" @confirm="openConfirm" />
               </ul>
             </div>
 
-            <div v-if="confirmedItems.length" class="schedule-group">
+            <div v-if="blockedItems.length" class="schedule-group" data-testid="today-blocked-group">
               <div class="group-heading">
-                <span class="group-dot confirmed" aria-hidden="true" />
-                <h3>已确认 <span>{{ confirmedItems.length }}</span></h3>
-                <span class="tiny muted">已经成立的事实，不会因计划调整而改变</span>
+                <span class="group-dot blocked" aria-hidden="true" />
+                <h3>受阻（0%） <span>{{ blockedItems.length }}</span></h3>
+                <span class="tiny muted">已经尝试但没有有效成果；它和「未执行」是不同的事实</span>
               </div>
               <ul class="list-reset schedule-list">
-                <li v-for="item in confirmedItems" :key="item.id" class="schedule-row confirmed-row">
-                  <div class="schedule-time">
-                    <span>{{ item.taskPlannedTime ?? '—' }}</span>
-                    <small>{{ item.result === 'NOT_EXECUTED' ? '按计划日' : '按实际日' }}</small>
-                  </div>
-                  <div class="grow schedule-body">
-                    <div class="row between align-start">
-                      <div class="grow">
-                        <RouterLink :to="`/tasks/${item.taskId}`" class="schedule-title">{{ item.taskTitle }}</RouterLink>
-                        <div class="meta-line">
-                          <RouterLink :to="`/goals/${item.goalId}`">{{ item.goalTitle }}</RouterLink>
-                          <span v-if="item.phaseName">{{ item.phaseName }}</span>
-                          <span v-if="item.actualDate">实际 {{ formatShortDate(item.actualDate) }}</span>
-                          <span>记录日 {{ formatShortDate(item.recordDate) }}</span>
-                        </div>
-                      </div>
-                      <span class="badge" :class="item.result === 0 ? 'badge-warning' : item.result === 'NOT_EXECUTED' ? 'badge-neutral' : 'badge-success'">
-                        {{ shortResultLabel(item.result) }}
-                      </span>
-                    </div>
-                    <p v-if="item.result === 0 && item.blocker" class="result-detail"><CircleAlert :size="14" aria-hidden="true" />受阻：{{ item.blocker }}</p>
-                    <p v-else-if="item.actualContent" class="result-detail">{{ item.actualContent }}</p>
-                    <div class="schedule-actions">
-                      <RouterLink :to="`/records/${item.id}`" class="text-link small">查看记录与反馈<CornerDownRight :size="14" aria-hidden="true" /></RouterLink>
-                    </div>
-                  </div>
-                </li>
+                <TodayRecordRow v-for="item in blockedItems" :key="item.id" :record="item" @confirm="openConfirm" />
+              </ul>
+            </div>
+
+            <div v-if="otherConfirmedItems.length" class="schedule-group" data-testid="today-confirmed-group">
+              <div class="group-heading">
+                <span class="group-dot confirmed" aria-hidden="true" />
+                <h3>已确认 <span>{{ otherConfirmedItems.length }}</span></h3>
+                <span class="tiny muted">含 30% / 60% / 100% 与未执行；已经成立的事实不会因计划调整而改变</span>
+              </div>
+              <ul class="list-reset schedule-list">
+                <TodayRecordRow v-for="item in otherConfirmedItems" :key="item.id" :record="item" @confirm="openConfirm" />
               </ul>
             </div>
           </template>
@@ -318,29 +453,68 @@ onMounted(() => void load())
               </div>
             </div>
             <ul v-if="goalSummaries.length" class="list-reset goal-mini-list">
-              <li v-for="goal in goalSummaries" :key="goal.id">
-                <RouterLink :to="`/goals/${goal.id}`" class="goal-mini card-interactive">
-                  <span class="goal-mini-icon" aria-hidden="true"><Target :size="17" /></span>
-                  <span class="grow">
-                    <strong>{{ goal.title }}</strong>
-                    <small>{{ goal.phaseName ?? '无阶段目标' }} · {{ goal.count }} 条行动记录</small>
-                  </span>
-                  <StatusBadge :status="goal.status" :label="goalStatusLabel(goal.status as any)" />
-                </RouterLink>
+              <li
+                v-for="goal in goalSummaries"
+                :key="goal.id"
+                class="goal-mini card-interactive"
+                data-testid="today-goal-summary"
+              >
+                <span class="goal-mini-icon" aria-hidden="true"><Target :size="17" /></span>
+                <div class="grow goal-mini-body">
+                  <div class="goal-mini-head">
+                    <RouterLink
+                      v-if="goal.available"
+                      :to="routes.goalDetail(goal.id)"
+                      class="goal-mini-title"
+                      data-testid="today-summary-goal-link"
+                    >{{ goal.title }}</RouterLink>
+                    <strong v-else class="goal-mini-title" data-testid="today-summary-goal-unavailable">{{ goal.title }}</strong>
+                    <StatusBadge :status="goal.status" :label="goalStatusLabel(goal.status)" />
+                  </div>
+                  <p v-if="!goal.available" class="goal-mini-note">目标不可用，仅供回看</p>
+                  <p class="goal-mini-meta">
+                    <template v-for="(phase, index) in goal.phases" :key="phase.id">
+                      <span v-if="index > 0" class="goal-phase-sep" aria-hidden="true">、</span>
+                      <RouterLink
+                        v-if="phase.available"
+                        :to="routes.phaseDetail(goal.id, phase.id)"
+                        class="goal-phase-link"
+                        data-testid="today-summary-phase-link"
+                      >{{ phase.name }}</RouterLink>
+                      <span v-else class="goal-phase-unavailable" data-testid="today-summary-phase-unavailable">
+                        {{ phase.name }}<span class="context-note">（阶段不可访问）</span>
+                      </span>
+                    </template>
+                    <template v-if="goal.hasUnphased">
+                      <span v-if="goal.phases.length > 0" class="goal-phase-sep" aria-hidden="true">、</span>
+                      <span data-testid="today-summary-unphased">无阶段</span>
+                    </template>
+                    <template v-if="goal.hasAnomalousPhase">
+                      <span v-if="goal.phases.length > 0 || goal.hasUnphased" class="goal-phase-sep" aria-hidden="true">、</span>
+                      <span class="goal-phase-unavailable" data-testid="today-summary-phase-anomaly">
+                        阶段信息异常<span class="context-note">（阶段关系不可用）</span>
+                      </span>
+                    </template>
+                    <span class="goal-mini-count"> · {{ goal.count }} 条行动记录</span>
+                  </p>
+                </div>
               </li>
             </ul>
             <p v-else class="help">这一天还没有关联目标的行动安排。</p>
           </section>
 
-          <section v-if="blockedItems.length" class="card card-pad blocked-card">
+          <section v-if="blockedItems.length" class="card card-pad blocked-card" data-testid="today-blocked-sidebar">
             <div class="row" style="margin-bottom: 0.65rem">
               <span class="blocked-icon" aria-hidden="true"><CircleAlert :size="18" /></span>
               <h2 class="section-title">受阻与提醒</h2>
             </div>
             <ul class="list-reset stack-sm">
-              <li v-for="item in blockedItems" :key="item.id" class="small">
-                <strong>{{ item.taskTitle }}</strong>
+              <li v-for="item in blockedItems" :key="item.id" class="small blocked-sidebar-item" data-testid="today-blocked-sidebar-item">
+                <RouterLink :to="routes.taskDetail(item.taskId)" class="blocked-task-link" data-testid="today-blocked-task-link">
+                  <strong>{{ item.taskTitle }}</strong>
+                </RouterLink>
                 <p class="help">{{ item.blocker ?? '尝试了，但没有有效成果。' }}</p>
+                <RouterLink :to="routes.recordDetail(item.id)" class="text-link small" data-testid="today-blocked-record-link">查看记录与反馈</RouterLink>
               </li>
             </ul>
             <p class="help" style="margin-top: 0.75rem">0% 表示已经尝试但没有有效成果；它和「未执行」是不同的事实。</p>
@@ -358,11 +532,13 @@ onMounted(() => void load())
     </template>
 
     <ExecutionConfirmModal
-      :open="confirmOpen"
-      :record="activeRecord"
-      @close="confirmOpen = false"
-      @confirmed="onConfirmed"
-      @conflict="load"
+      v-for="session in confirmSessions"
+      :key="session.key"
+      :open="confirmOpen && session.key === activeConfirmKey"
+      :record="session.record"
+      @close="closeConfirm(session.key)"
+      @confirmed="onConfirmed(session.key, $event)"
+      @conflict="onConflict(session.key)"
     />
   </div>
 </template>
@@ -385,6 +561,12 @@ onMounted(() => void load())
   border-radius: 10px;
   background: var(--color-surface);
   color: var(--color-primary-strong);
+}
+
+.date-input-wrap:focus-within {
+  outline: 3px solid var(--color-ring);
+  outline-offset: 2px;
+  border-color: var(--color-primary);
 }
 
 .date-input {
@@ -527,10 +709,49 @@ onMounted(() => void load())
   letter-spacing: 0.06em;
 }
 
-.focus-goal {
+.focus-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.4rem;
   margin: 0 0 0.35rem;
   font-size: 0.78rem;
   color: var(--color-muted-foreground);
+}
+
+.focus-context-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.context-prefix {
+  color: var(--color-muted-foreground);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.focus-goal {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.focus-goal-link {
+  color: var(--color-primary-strong);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.focus-goal-unavailable {
+  color: var(--color-muted-foreground);
+}
+
+.focus-context-sep {
+  color: var(--color-border-strong);
 }
 
 .focus-title {
@@ -539,13 +760,18 @@ onMounted(() => void load())
   letter-spacing: -0.03em;
   color: var(--color-primary-dark);
   text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.focus-title-link {
+  color: inherit;
 }
 
 .focus-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem 0.75rem;
-  margin: 0.75rem 0;
+  margin: 0.75rem 0 0;
   font-size: 0.78rem;
   color: var(--color-muted-foreground);
 }
@@ -556,8 +782,30 @@ onMounted(() => void load())
   gap: 0.25rem;
 }
 
+.criteria-line {
+  margin: 0.45rem 0 0;
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--color-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.focus-criteria {
+  margin-top: 0.5rem;
+}
+
+.criteria-label {
+  font-weight: 650;
+  color: var(--color-primary-strong);
+}
+
+.context-note {
+  color: var(--color-muted-foreground);
+  font-size: 0.74rem;
+}
+
 .focus-desc {
-  margin: 0 0 1rem;
+  margin: 0.75rem 0 1rem;
   color: var(--color-muted-foreground);
   font-size: 0.86rem;
   flex: 1 1 auto;
@@ -605,6 +853,12 @@ onMounted(() => void load())
   font-weight: 650;
 }
 
+.refresh-note {
+  margin: 0 0 0.6rem;
+  font-size: 0.78rem;
+  color: var(--color-muted-foreground);
+}
+
 .schedule-group + .schedule-group {
   margin-top: 1.4rem;
   padding-top: 1.3rem;
@@ -648,76 +902,26 @@ onMounted(() => void load())
   background: var(--color-primary);
 }
 
+.group-dot.blocked {
+  background: var(--color-warning);
+}
+
 .schedule-list {
   display: flex;
   flex-direction: column;
 }
 
-.schedule-row {
-  display: flex;
-  gap: 0.9rem;
-  padding: 0.95rem 0;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.schedule-row:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
-}
-
-.schedule-time {
-  flex: 0 0 4.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding-top: 0.1rem;
-  font-size: 0.86rem;
-  font-weight: 700;
-  color: var(--color-primary-dark);
-}
-
-.schedule-time small {
-  font-size: 0.68rem;
-  font-weight: 500;
-  color: var(--color-muted-foreground);
-}
-
-.schedule-title {
-  color: var(--color-primary-dark);
-  font-weight: 700;
-  font-size: 0.96rem;
-}
-
-.schedule-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-top: 0.65rem;
-}
-
-.result-detail {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.35rem;
-  margin: 0.45rem 0 0;
-  font-size: 0.83rem;
-  color: var(--color-muted-foreground);
-  overflow-wrap: anywhere;
-}
-
 .goal-mini-list {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0.3rem;
 }
 
 .goal-mini {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.6rem;
-  padding: 0.55rem;
-  margin: -0.55rem;
+  padding: 0.5rem;
   border-radius: 11px;
   color: inherit;
 }
@@ -733,19 +937,49 @@ onMounted(() => void load())
   background: var(--color-primary-soft);
 }
 
-.goal-mini strong,
-.goal-mini small {
-  display: block;
+.goal-mini-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
 }
 
-.goal-mini strong {
+.goal-mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.45rem;
+  min-width: 0;
+}
+
+.goal-mini-title {
   font-size: 0.86rem;
+  font-weight: 700;
   color: var(--color-primary-dark);
+  overflow-wrap: anywhere;
 }
 
-.goal-mini small {
-  margin-top: 0.1rem;
+.goal-mini-note {
+  margin: 0;
   font-size: 0.72rem;
+  color: var(--color-muted-foreground);
+}
+
+.goal-mini-meta {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.55;
+  color: var(--color-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.goal-phase-link {
+  color: var(--color-primary-strong);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.goal-phase-unavailable {
   color: var(--color-muted-foreground);
 }
 
@@ -762,6 +996,20 @@ onMounted(() => void load())
   border-radius: 10px;
   color: var(--color-warning);
   background: var(--color-warning-soft);
+}
+
+.blocked-sidebar-item {
+  overflow-wrap: anywhere;
+}
+
+.blocked-task-link {
+  color: var(--color-primary-dark);
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.blocked-sidebar-item .help {
+  margin: 0.2rem 0 0.3rem;
 }
 
 .soft-reminder {
@@ -795,18 +1043,6 @@ onMounted(() => void load())
 @media (max-width: 560px) {
   .overview-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .schedule-row {
-    flex-direction: column;
-    gap: 0.3rem;
-  }
-
-  .schedule-time {
-    flex: 0 0 auto;
-    flex-direction: row;
-    align-items: baseline;
-    gap: 0.5rem;
   }
 
   .overview-main {
